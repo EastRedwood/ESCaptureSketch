@@ -4,6 +4,12 @@ namespace ESCaptureSketch;
 
 public enum ToolKind { Pen, Highlighter, Line, Rect, Ellipse, Arrow, Crop, Stamp, Text, Image, Laser, Blur, Select, Grid }
 
+/// <summary>
+/// 화면 자르기에 걸친 물체의 보이는 범위. Offset 은 물체의 첫 점에서의 거리라 옮기면 잘린 모양이 그대로 따라온다.
+/// Width 는 자른 때의 굵기: 글자·마커는 크기를 바꾸면 범위도 같은 비율로 바뀐다 (선·도형은 자른 자리가 그대로).
+/// </summary>
+public readonly record struct ItemMask(SKRect Offset, float Width);
+
 /// <summary>그려진 물체 하나. 좌표는 월드(캔버스) 단위이고 이미지 1px = 1 단위다.</summary>
 public sealed class Item
 {
@@ -17,6 +23,30 @@ public sealed class Item
 
     /// <summary>붙여넣은 그림(Image 종류). Pts[0] 이 왼쪽 위이고 크기는 그림의 픽셀 크기 그대로다.</summary>
     public SKImage? Picture;
+
+    /// <summary>화면 자르기에 걸쳐 일부만 보이는 물체의 범위 (null = 전부 보임).</summary>
+    public ItemMask? Mask;
+
+    /// <summary>보이는 범위의 월드 좌표. 잘리지 않았으면 null.</summary>
+    public SKRect? MaskRect()
+    {
+        if (Mask is not { } m || Pts.Count == 0) return null;
+        var k = Kind switch
+        {
+            ToolKind.Text => TextSize(Width) / TextSize(m.Width),
+            ToolKind.Stamp => StampRadius(Width) / StampRadius(m.Width),
+            _ => 1f,
+        };
+        var o = m.Offset;
+        return new SKRect(Pts[0].X + o.Left * k, Pts[0].Y + o.Top * k, Pts[0].X + o.Right * k, Pts[0].Y + o.Bottom * k);
+    }
+
+    /// <summary>area 안만 보이게 할 때의 범위 (이미 잘린 물체는 더 좁아진다).</summary>
+    public ItemMask CutTo(SKRect area)
+    {
+        if (MaskRect() is { } now) area = SKRect.Intersect(now, area);
+        return new ItemMask(new SKRect(area.Left - Pts[0].X, area.Top - Pts[0].Y, area.Right - Pts[0].X, area.Bottom - Pts[0].Y), Width);
+    }
 
     /// <summary>블러 도구의 가리기 방식(CoverMode). 만든 때의 설정으로 고정.</summary>
     public int Cover = CoverMode.Plain;
@@ -183,8 +213,16 @@ public sealed class Item
         return SKRect.Create(Pts[0].X, Pts[0].Y, Picture.Width, Picture.Height);
     }
 
-    /// <summary>선 굵기까지 포함한 영역.</summary>
+    /// <summary>선 굵기까지 포함한, 보이는 부분의 영역.</summary>
     public SKRect Bounds()
+    {
+        var full = FullBounds();
+        if (MaskRect() is not { } cut) return full;
+        return full.IntersectsWith(cut) ? SKRect.Intersect(full, cut) : SKRect.Create(cut.MidX, cut.MidY, 0, 0);
+    }
+
+    /// <summary>잘림을 따지지 않은 물체 전체의 영역.</summary>
+    private SKRect FullBounds()
     {
         if (Pts.Count == 0) return SKRect.Empty;
         if (Kind == ToolKind.Text) return TextBounds();
@@ -213,7 +251,7 @@ public sealed class Item
         using var font = new SKFont(Face, TextSize(Width));
         var lines = Text.Replace("\r", "").Split((char)10);
         var w = 4f;
-        foreach (var l in lines) w = Math.Max(w, font.MeasureText(l));
+        foreach (var l in lines) w = Math.Max(w, TextRuns.Measure(l, font));
         var lh = font.Size * 1.25f;
         return new SKRect(Pts[0].X, Pts[0].Y, Pts[0].X + w + 2, Pts[0].Y + lh * lines.Length);
     }
@@ -224,7 +262,7 @@ public sealed class Item
         using var font = new SKFont(Face, TextSize(Width));
         var lines = (prefix ?? Text).Replace("\r", "").Split('\n');   // prefix: 실제 입력 위치 앞까지의 글자
         var lh = font.Size * 1.25f;
-        var x = Pts[0].X + font.MeasureText(lines[^1]) + 1f;
+        var x = Pts[0].X + TextRuns.Measure(lines[^1], font) + 1f;
         var baseline = Pts[0].Y + (lines.Length - 1) * lh + font.Size;   // DrawText 의 기준선
         // 글자 높이만큼: 기준선 위로 0.85, 아래로 0.15 (편집 상자 가장자리에 닿지 않게)
         return new SKRect(x, baseline - font.Size * 0.78f, x + thickness, baseline + font.Size * 0.10f);
@@ -238,12 +276,12 @@ public sealed class Item
         var lh = font.Size * 1.25f;
         var a = startPrefix.Split('\n'); var b = endPrefix.Split('\n');
         var l0 = a.Length - 1; var l1 = b.Length - 1;
-        var x0 = font.MeasureText(a[^1]); var x1 = font.MeasureText(b[^1]);
+        var x0 = TextRuns.Measure(a[^1], font); var x1 = TextRuns.Measure(b[^1], font);
         var res = new List<SKRect>();
         for (var l = l0; l <= l1 && l < lines.Length; l++)
         {
             var from = l == l0 ? x0 : 0f;
-            var to = l == l1 ? x1 : font.MeasureText(lines[l]);
+            var to = l == l1 ? x1 : TextRuns.Measure(lines[l], font);
             var top = Pts[0].Y + l * lh + font.Size - font.Size * 0.78f;
             var bottom = Pts[0].Y + l * lh + font.Size + font.Size * 0.10f;
             if (to > from) res.Add(new SKRect(Pts[0].X + from, top, Pts[0].X + to, bottom));
@@ -292,6 +330,11 @@ public sealed class Item
 
     public bool HitTest(SKPoint p, float radius)
     {
+        if (MaskRect() is { } cut)   // 잘려 나간 곳은 건드려지지 않는다
+        {
+            cut.Inflate(radius, radius);
+            if (!cut.Contains(p.X, p.Y)) return false;
+        }
         if (Kind == ToolKind.Text)
         {
             var tb = TextBounds();
@@ -343,13 +386,15 @@ public sealed class Item
 }
 
 /// <summary>글자 물체의 내용·크기·색·위치 (다시 편집의 이전/다음).</summary>
-public readonly record struct TextState(string Text, float Width, SKColor Color, SKPoint Pos);
+public readonly record struct TextState(string Text, float Width, SKColor Color, SKPoint Pos, ItemMask? Mask = null);
 
 /// <summary>실행 취소 단위. 추가 또는 삭제 한 번.</summary>
 public sealed class Command
 {
     /// <summary>자르기 영역 변경 (null = 자르기 없음).</summary>
     public bool ClipChanged;
+    /// <summary>화면 자르기에 걸친 물체의 보이는 범위: (물체, 전, 후).</summary>
+    public List<(Item item, ItemMask? before, ItemMask? after)> Masks = new();
     /// <summary>화면 자르기로 바뀐 격자 범위: (층, 전, 후).</summary>
     public List<(Layer layer, SKRect before, SKRect after)> Grids = new();
     /// <summary>격자를 옮기거나 크기를 바꾼 것: 층과 바뀌기 전·후의 기준점 (범위는 Grids).</summary>
@@ -495,6 +540,31 @@ public sealed class Document : IDisposable
     /// <summary>자르기 영역(월드 좌표). null 이면 전체. 내보내기와 화면 표시에 쓴다.</summary>
     public SKRect? Clip;
 
+    /// <summary>
+    /// 지금 내용(저장·복사에 나가는 것과 레이어)의 지문. 저장·복사한 때와 같은지 견주는 데 쓴다.
+    /// 기록 위치가 아니라 내용으로 보므로, 이전/다음으로 되돌아오면 같은 값이 된다. 한 실행 안에서만 뜻이 있다.
+    /// </summary>
+    public int Fingerprint()
+    {
+        var h = new HashCode();
+        h.Add(Background); h.Add(Clip);
+        foreach (var l in Layers)
+        {
+            h.Add(l.Name); h.Add(l.Visible); h.Add(l.IsGrid);
+            h.Add(l.OriginX); h.Add(l.OriginY); h.Add(l.RangeX); h.Add(l.RangeY); h.Add(l.RangeW); h.Add(l.RangeH);
+            h.Add(l.Color); h.Add(l.LineWidth); h.Add(l.Style);
+        }
+        foreach (var it in Items)
+        {
+            h.Add(it.Kind); h.Add(it.Color); h.Add(it.Width); h.Add(it.Text); h.Add(it.Picture); h.Add(it.Cover); h.Add(it.Stamp); h.Add(it.Bg);
+            h.Add(it.Layer == null ? -1 : Layers.IndexOf(it.Layer));
+            h.Add(it.Mask);
+            h.Add(it.Pts.Count);
+            foreach (var p in it.Pts) { h.Add(p.X); h.Add(p.Y); }
+        }
+        return h.ToHashCode();
+    }
+
     /// <summary>레이어 목록·표시·선택이 바뀔 때.</summary>
     public event Action? LayersChanged;
     public void RaiseLayersChanged() { Changed?.Invoke(); LayersChanged?.Invoke(); }
@@ -617,7 +687,7 @@ public sealed class Document : IDisposable
 
     internal static void Apply(Item item, TextState s)
     {
-        item.Text = s.Text; item.Width = s.Width; item.Color = s.Color;
+        item.Text = s.Text; item.Width = s.Width; item.Color = s.Color; item.Mask = s.Mask;
         if (item.Pts.Count > 0) item.Pts[0] = s.Pos;
         item.Invalidate();
     }
@@ -647,6 +717,7 @@ public sealed class Document : IDisposable
             if (cmd.ActiveBefore != null && Layers.Contains(cmd.ActiveBefore)) Active = cmd.ActiveBefore;
         }
         foreach (var (item, before, _) in cmd.Edits) { item.Pts = before.ToList(); item.Invalidate(); }
+        foreach (var (item, before, _) in cmd.Masks) item.Mask = before;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthBefore; cmd.WidthItem.Invalidate(); }
         foreach (var (item, before, _) in cmd.Widths) { item.Width = before; item.Invalidate(); }
         if (cmd.TextEdit is { } tu) Apply(tu.item, tu.before);
@@ -687,6 +758,7 @@ public sealed class Document : IDisposable
             Active = cmd.ActiveAfter != null && Layers.Contains(cmd.ActiveAfter) ? cmd.ActiveAfter : BaseLayer;
         }
         foreach (var (item, _, after) in cmd.Edits) { item.Pts = after.ToList(); item.Invalidate(); }
+        foreach (var (item, _, after) in cmd.Masks) item.Mask = after;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthAfter; cmd.WidthItem.Invalidate(); }
         foreach (var (item, _, after) in cmd.Widths) { item.Width = after; item.Invalidate(); }
         if (cmd.TextEdit is { } tr) Apply(tr.item, tr.after);
@@ -723,46 +795,60 @@ public sealed class Document : IDisposable
     }
 
     /// <summary>
-    /// 화면 자르기 확정: 0번 층(바탕 이미지 + 0번 층에 그린 것)의 r 영역을 새 바탕 이미지로 바꾸고,
-    /// 위층 물체는 새 이미지 기준으로 옮긴다. 이전/다음으로 되돌릴 수 있다.
+    /// 화면 자르기 확정: 보이는 모든 층에서 r 영역만 남긴다. 밖의 물체는 지우고, 걸친 물체는 안쪽만 보이게 하며
+    /// 물체는 합치지 않아 하나씩 선택할 수 있다. 바탕 이미지는 r 영역의 새 이미지로 바꾸고 물체를 그 기준으로 옮긴다
+    /// (바탕 층을 숨겼거나 칠판이면 바탕과 좌표는 그대로 둔다). 숨긴 층은 건드리지 않는다.
+    /// 이전/다음으로 되돌릴 수 있고, 바뀐 것이 없으면 false.
     /// </summary>
-    public void CropTo(SKRectI r)
+    public bool CropTo(SKRectI r)
     {
         var w = Math.Max(1, r.Width);
         var h = Math.Max(1, r.Height);
+        var area = SKRect.Create(r.Left, r.Top, w, h);
+        var cmd = new Command();
 
-        SKImage newBg;
-        using (var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque)))
-        {
-            var canvas = surface.Canvas;
-            canvas.Clear(Renderer.BackgroundColor(this));
-            canvas.Translate(-r.Left, -r.Top);
-            if (Background != null) canvas.DrawImage(Background, 0, 0);
-            using var paint = new SKPaint();
-            foreach (var item in Items)
-                if (item.Layer == BaseLayer) Renderer.DrawItem(canvas, item, paint);
-            newBg = surface.Snapshot();
-        }
-
-        var cmd = new Command { BgChanged = true, BgOld = Background, BgNew = newBg, Shift = new SKPoint(-r.Left, -r.Top) };
         for (var i = 0; i < Items.Count; i++)
-            if (Items[i].Layer == BaseLayer) cmd.Removed.Add((Items[i], i));
-        foreach (var (item, _) in cmd.Removed) Items.Remove(item);
+        {
+            var item = Items[i];
+            if (item.Layer is { Visible: false } || item.Pts.Count == 0) continue;
+            var (inside, outside) = Renderer.InkSides(item, area);
+            if (!inside) cmd.Removed.Add((item, i));
+            else if (outside) cmd.Masks.Add((item, item.Mask, item.CutTo(area)));
+        }
 
         // 범위 격자는 칸 위치·번호를 그대로 두고 자른 영역 밖만 잘라낸다.
         foreach (var layer in Layers)
         {
-            if (!layer.IsGrid || layer.Range is not { } old) continue;
+            if (!layer.IsGrid || !layer.Visible || layer.Range is not { } old) continue;
             var cut = new SKRect(r.Left - layer.OriginX, r.Top - layer.OriginY, r.Left + w - layer.OriginX, r.Top + h - layer.OriginY);
             var now = old.IntersectsWith(cut) ? SKRect.Intersect(old, cut) : SKRect.Empty;
-            if (now == old) continue;
-            cmd.Grids.Add((layer, old, now));
-            SetRange(layer, now);
+            if (now != old) cmd.Grids.Add((layer, old, now));
         }
 
-        ShiftItems(cmd.Shift.X, cmd.Shift.Y);
-        Background = newBg;
+        if (BaseLayer.Visible && !Chalkboard)
+        {
+            using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque));
+            var canvas = surface.Canvas;
+            canvas.Clear(Renderer.BackgroundColor(this));
+            if (Background != null) canvas.DrawImage(Background, -r.Left, -r.Top);
+            cmd.BgChanged = true;
+            cmd.BgOld = Background;
+            cmd.BgNew = surface.Snapshot();
+            cmd.Shift = new SKPoint(-r.Left, -r.Top);
+        }
+
+        if (!cmd.BgChanged && cmd.Removed.Count == 0 && cmd.Masks.Count == 0 && cmd.Grids.Count == 0) return false;
+
+        foreach (var (item, _) in cmd.Removed) Items.Remove(item);
+        foreach (var (item, _, after) in cmd.Masks) item.Mask = after;
+        foreach (var (layer, _, after) in cmd.Grids) SetRange(layer, after);
+        if (cmd.BgChanged)
+        {
+            ShiftItems(cmd.Shift.X, cmd.Shift.Y);
+            Background = cmd.BgNew;
+        }
         Push(cmd);
+        return true;
     }
 
     /// <summary>한 일의 개수가 position 이 되는 지점으로 이동한다.</summary>

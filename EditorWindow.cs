@@ -281,11 +281,15 @@ public sealed class EditorWindow : Window
         _canvas.GridRangePicked += r => _doc.AddGridLayer(new SKPoint(r.Left, r.Top), r.Width, r.Height, (uint)_canvas.Color, _canvas.StrokeWidth);   // 현재색·패널 굵기
         _canvas.ViewChanged += UpdateStatus;
         PreviewKeyDown += OnWindowKeyDown;
+        // PrintScreen 은 눌림 알림이 오지 않으므로, 편집창 단축키로 지정했으면 뗄 때 처리한다.
+        PreviewKeyUp += (sender, e) => { if ((e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key) == Key.PrintScreen) OnWindowKeyDown(sender, e); };
         Deactivated += (_, _) => { HideColorKeys(); HideNumberKeys(); };
         PreviewMouseDown += OnWindowMouseDown;
         StateChanged += (_, _) => { if (!_fullSwitching) Dispatcher.BeginInvoke(new Action(() => _canvas.FitToView()), System.Windows.Threading.DispatcherPriority.Loaded); };
         SourceInitialized += (_, _) => { if (!_chalk) System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(FullFrameHook); };
+        Closing += ConfirmUnsaved;
         Closing += (_, _) => SaveWindowSize();   // 닫히기 전에 읽어야 최대화 여부가 맞다
+        Loaded += (_, _) => _savedPrint = _doc.Fingerprint();   // 연 그대로면 잃을 것이 없다
         Closed += OnClosed;
         SourceInitialized += (_, _) => ApplyDarkTitleBarIfNeeded();
         Loaded += (_, _) =>
@@ -542,7 +546,7 @@ public sealed class EditorWindow : Window
         cfg.Margin = new Thickness(4, 0, 0, 0);
 
         var copy = new Button { Content = BarLabeled(CopyIcon, L.T("복사"), "Copy"), Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false,
-            ToolTip = L.F("보이는 화면을 클립보드로 ({0}). 선택 도구로 고른 것이 있으면 키는 그것만 복사하고, 이 버튼은 늘 화면 전체입니다.", _settings.KeyFor("Copy")) };
+            ToolTip = L.F("보이는 화면을 클립보드로 ({0}). 고른 것이나 편집 상태(점선 상자)인 그림이 있으면 키는 그것만 복사하고, 이 버튼은 늘 화면 전체입니다.", _settings.KeyFor("Copy")) };
         var save = new Button { Content = BarLabeled(SaveIcon, L.T("저장"), "Save"), Padding = new Thickness(14, 4, 14, 4), Focusable = false };
         // 저장할 파일이 정해진 문서(불러왔거나 한 번 저장함)에만: 그 파일은 두고 새 파일로 저장. 그 밖에는 저장 단추가 이 일을 하므로 숨긴다 (단축키는 늘 동작).
         var saveAs = new Button { Content = BarLabeled(SaveAsIcon, L.T("새로 저장"), "SaveAs"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(4, 0, 0, 0), Focusable = false,
@@ -740,7 +744,7 @@ public sealed class EditorWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Foreground = ThemeService.SubFg,
             FontSize = 11.5,
-            Text = L.T("-기본 단축키 안내-\n휠 : 확대 / 축소\n휠 드래그 : 이동\nShift+휠 스크롤 : 선 굵기, 도형 크기\n우클릭 드래그 : 지우개\nShift+볼펜, 형광펜 : 자유직선\nShift+Ctrl+볼펜, 형광펜 : 15도 각도\nShift+직선, 화살표 : 15도 각도\nShift+도형 : 커서 위치 중심 그리기\nCtrl+블러 : 단색 상자\n커서 위치에 키보드 입력 : 글자 입력"),
+            Text = L.T("-기본 단축키 안내-\n휠 : 확대 / 축소\n휠 드래그 : 이동\nShift+휠 스크롤 : 선 굵기, 도형 크기\n우클릭 드래그 : 지우개\nShift+볼펜, 형광펜, 레이저 : 자유직선\nShift+Ctrl+볼펜, 형광펜, 레이저 : 15도 각도\nShift+직선, 화살표 : 15도 각도\nShift+도형 : 커서 위치 중심 그리기\nCtrl+블러 : 단색 상자\n커서 위치에 키보드 입력 : 글자 입력"),
         });
         var manual = new Button { Content = L.T("자세한 설명서"), Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(6, 3, 6, 3), Focusable = false };
         manual.Click += (_, _) => ManualWindow.ShowSingle();
@@ -1666,7 +1670,7 @@ public sealed class EditorWindow : Window
             case "Undo": _doc.Undo(); break;
             case "Redo": _doc.Redo(); break;
             case "Copy":
-                // 순서: 글자 편집 중 고른 글자 → 선택 도구로 고른 물체 → 보이는 화면
+                // 순서: 글자 편집 중 고른 글자 → 선택 도구로 고른 물체·편집 상태의 물체 → 보이는 화면
                 if (HasTextSelection) { _input.Copy(); Say(L.T("선택한 글자를 복사했습니다.")); }
                 else if (!CopySelected()) CopyImage();
                 break;
@@ -1718,6 +1722,7 @@ public sealed class EditorWindow : Window
             try
             {
                 Clipboard.SetImage(source);
+                _copiedPrint = _doc.Fingerprint(); _copiedAt = Environment.TickCount64;
                 Say(L.F("클립보드에 복사했습니다 ({0}×{1}).", bmp.Width, bmp.Height));
                 if (_settings.SoundOnCopy) ShutterSound.Play(_settings.ShutterVolume);   // 보이는 화면 전체를 복사했을 때만
                 return;
@@ -1740,7 +1745,7 @@ public sealed class EditorWindow : Window
     private Func<int> _textSelLen = () => 0;   // 입력칸에서 고른 글자 수 (조합 중인 글자는 0)
     private bool HasTextSelection => _canvas.HasActiveText && _textSelLen() > 0;
 
-    /// <summary>선택 도구로 고른 것이 있으면 그것만 복사하고 true. 없으면 false (부른 쪽이 화면 전체를 복사).</summary>
+    /// <summary>고른 것(또는 편집 상태인 물체)이 있으면 그것만 복사하고 true. 없으면 false (부른 쪽이 화면 전체를 복사).</summary>
     private bool CopySelected()
     {
         var done = _canvas.CopySelection(PutItemsOnClipboard);
@@ -1787,6 +1792,30 @@ public sealed class EditorWindow : Window
         return data;
     }
 
+    // ---- 닫기 확인 (설정, 기본 켬) ----
+    private const long RecentCopyMs = 10_000;
+    private int _savedPrint, _copiedPrint;
+    private long _copiedAt;                        // 화면 전체를 복사한 때 (0 = 없음)
+    internal static bool SkipCloseQuestion;        // 로그오프·종료(막지 않게)와 개발용 실행에서는 묻지 않는다
+
+    /// <summary>연 뒤(또는 저장한 뒤) 바뀐 것이 있고, 그 모습을 10초 안에 복사해 두지도 않았으면 닫기 전에 묻는다.</summary>
+    private void ConfirmUnsaved(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (e.Cancel || SkipCloseQuestion || !_settings.ConfirmUnsavedClose) return;
+        _canvas.CommitText();   // 입력 중인 글자도 잃으면 안 되는 내용이다
+        if (!HasUnsavedWork()) return;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        if (!ConfirmDialog(L.T("저장하거나 복사하지 않은 내용이 있습니다. 창을 닫을까요?"), L.T("창 닫기"), L.T("닫기"), cancelIsDefault: true, okKey: Key.F1)) e.Cancel = true;
+    }
+
+    private bool HasUnsavedWork()
+    {
+        var now = _doc.Fingerprint();
+        if (now == _savedPrint) return false;
+        return !(_copiedAt != 0 && Environment.TickCount64 - _copiedAt <= RecentCopyMs && now == _copiedPrint);
+    }
+
     private Button? _saveButton, _saveAsButton;
 
     private void UpdateSaveTips()
@@ -1810,7 +1839,7 @@ public sealed class EditorWindow : Window
         if (_doc.SourcePath is not { } path || !CanOverwrite(path)) { SaveImageAs(); return; }
         _canvas.CommitText();   // 입력 중인 글자가 파일에서 빠지지 않게
         if (!RefreshBackdrop()) { Say(L.T("지금 화면을 찍지 못해 저장하지 않았습니다.")); return; }
-        if (WriteFile(path)) Say(L.F("저장했습니다: {0}", path));
+        if (WriteFile(path)) { _savedPrint = _doc.Fingerprint(); Say(L.F("저장했습니다: {0}", path)); }
     }
 
     /// <summary>새 파일 이름을 받아 저장한다. 앞서의 파일은 그대로 두고, 이후의 저장은 새 파일에 이어진다.</summary>
@@ -1839,6 +1868,7 @@ public sealed class EditorWindow : Window
             return;
         }
         if (!WriteFile(target)) return;
+        _savedPrint = _doc.Fingerprint();
         AdoptFile(target);
         Say(L.F("저장했습니다: {0}", target));
     }
@@ -1921,15 +1951,35 @@ public sealed class EditorWindow : Window
 
     // ---- 열기 / 붙여넣기 ----
 
+    /// <summary>열기: 상자 아래의 "현재 창에 불러오기"(Alt+1)가 켜져 있으면 지금 캔버스에 그림으로 붙이고, 아니면 새 창으로 연다.</summary>
     private void OpenFile()
     {
-        var dlg = new Microsoft.Win32.OpenFileDialog
+        if (OpenDialog.Show(this, App.OpenFilter, Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                L.T("현재 창에 불러오기 (Alt+&1)"), _settings.OpenPasteHere) is not { } picked) return;
+        if (picked.Checked != _settings.OpenPasteHere)
         {
-            Filter = App.OpenFilter,
-            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
-        };
-        if (dlg.ShowDialog(this) != true) return;
-        if (((App)System.Windows.Application.Current).OpenFileInEditor(dlg.FileName) is { } error) Say(L.T("열지 못했습니다: ") + error);
+            _settings.OpenPasteHere = picked.Checked;
+            _settings.Save();
+        }
+        if (picked.Checked) PasteFile(picked.Path);
+        else if (((App)System.Windows.Application.Current).OpenFileInEditor(picked.Path) is { } error) Say(L.T("열지 못했습니다: ") + error);
+    }
+
+    /// <summary>파일의 그림을 지금 보고 있는 캔버스의 한가운데에 붙이고 이동 편집 상태로 둔다. .escs 는 보이는 모습을 그림 한 장으로 붙인다.</summary>
+    private void PasteFile(string path)
+    {
+        try
+        {
+            var image = FileFormat.PictureFromFile(path);
+            if (image == null) { Say(L.T("붙여넣을 그림이 없습니다.")); return; }
+            _canvas.AddPicture(image);
+            Say(L.T("붙여넣었습니다. 휠 클릭 드래그로 옮기고, 모서리 손잡이로 크기를 바꾸며, 바깥을 클릭하면 끝납니다."));
+        }
+        catch (Exception ex)
+        {
+            Log.Write("열기 실패: " + ex);
+            Say(L.T("열지 못했습니다: ") + ex.Message);
+        }
     }
 
     private void PasteObjects(List<Item> objects)
@@ -2293,26 +2343,28 @@ public sealed class EditorWindow : Window
     private void DeleteLayerWithConfirm(Layer layer)
     {
         var hasItems = _doc.Items.Any(i => i.Layer == layer);
-        if (hasItems && !ConfirmDialog(L.F("'{0}' 레이어와 그 층에 그린 그림을 삭제합니다.\n삭제는 되돌릴 수 없고 이전/다음 기록이 비워집니다.", layer.Name)))
+        if (hasItems && !ConfirmDialog(L.F("'{0}' 레이어와 그 층에 그린 그림을 삭제합니다.\n삭제는 되돌릴 수 없고 이전/다음 기록이 비워집니다.", layer.Name), L.T("레이어 삭제"), L.T("삭제")))
             return;
         _doc.DeleteLayer(layer);
         _input.Focus();
     }
 
     /// <summary>테마를 따르는 확인 창 (기본 MessageBox 는 다크 테마가 적용되지 않는다).</summary>
-    private bool ConfirmDialog(string message)
+    /// <summary>okKey 를 주면 그 키로도 확인하고, 두 단추에 단축키(확인 키 / Esc)를 적는다.</summary>
+    private bool ConfirmDialog(string message, string title, string okText, bool cancelIsDefault = false, Key? okKey = null)
     {
-        var ok = new Button { Content = L.T("삭제"), IsDefault = true, Padding = new Thickness(18, 4, 18, 4), Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = L.T("취소"), IsCancel = true, Padding = new Thickness(18, 4, 18, 4) };
+        var ok = new Button { Content = okKey == null ? okText : $"{okText} ({okKey})", IsDefault = !cancelIsDefault, Padding = new Thickness(18, 4, 18, 4), Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = okKey == null ? L.T("취소") : L.T("취소") + " (Esc)", IsCancel = true, IsDefault = cancelIsDefault, Padding = new Thickness(18, 4, 18, 4) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(14, 6, 14, 14), Children = { ok, cancel } };
         var dlg = new Window
         {
-            Title = L.T("레이어 삭제"), Owner = this, Width = 360, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            Title = title, Owner = this, Width = 360, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, Background = ThemeService.WinBg,
             Content = new StackPanel { Children = { new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(14, 14, 14, 8) }, buttons } },
         };
         ThemeService.Hook(dlg);
         ok.Click += (_, _) => dlg.DialogResult = true;
+        if (okKey is { } key) dlg.PreviewKeyDown += (_, a) => { if (a.Key == key) { a.Handled = true; dlg.DialogResult = true; } };
         return dlg.ShowDialog() == true;
     }
 

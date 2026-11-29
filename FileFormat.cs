@@ -17,6 +17,7 @@ public static partial class FileFormat
     private const long MaxImageBytes = 1024L * 1024 * 1024;
     private const long MaxImagePixels = 150_000_000;        // 한 장 (RGBA 로 약 600MB)
     private const long MaxTotalImagePixels = 300_000_000;   // 문서 하나에 들어 있는 이미지 전체
+    private const long MaxTotalImageBytes = 2048L * 1024 * 1024;   // 문서 하나에서 압축을 푸는 이미지 항목 전체 (작은 파일이 오래 멈추게 하는 것 방지)
     private const int MaxItems = 5_000_000;
     private const int MaxLayers = 1000;
     private const int MaxTextChars = 100_000;
@@ -93,7 +94,14 @@ public static partial class FileFormat
         public string? Text { get; set; }
         public string? Image { get; set; }   // 붙여넣은 그림: zip 안의 PNG 파일 이름
         public float[] Pts { get; set; } = Array.Empty<float>();
+        public float[]? Mask { get; set; }   // 화면 자르기에 걸친 범위: 왼·위·오른·아래(첫 점 기준), 자른 때의 굵기
     }
+
+    private static float[]? MaskData(ItemMask? mask)
+        => mask is { } m ? new[] { m.Offset.Left, m.Offset.Top, m.Offset.Right, m.Offset.Bottom, m.Width } : null;
+
+    private static ItemMask? ReadMask(float[]? a)
+        => a is { Length: 5 } && a.All(Sane) ? new ItemMask(new SKRect(a[0], a[1], a[2], a[3]), Math.Clamp(a[4], 0f, 1000f)) : null;
 
     /// <summary>물체 몇 개를 클립보드에 담을 글자로: .escs 형식(그림 포함)을 base64 로. 층은 하나로 모은다.</summary>
     public static string WriteObjects(IReadOnlyList<Item> items)
@@ -103,7 +111,7 @@ public static partial class FileFormat
             doc.Items.Add(new Item
             {
                 Kind = i.Kind, Color = i.Color, Width = i.Width, Stamp = i.Stamp, Bg = i.Bg, Cover = i.Cover, Text = i.Text,
-                Picture = i.Picture, Layer = doc.Layers[0], Pts = i.Pts.ToList(),
+                Picture = i.Picture, Layer = doc.Layers[0], Pts = i.Pts.ToList(), Mask = i.Mask,
             });
         using var ms = new MemoryStream();
         Save(doc, ms);
@@ -162,6 +170,7 @@ public static partial class FileFormat
                 Text = i.Kind == ToolKind.Text ? i.Text : null,
                 Image = picture >= 0 ? $"img{picture}.png" : null,
                 Pts = i.Pts.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
+                Mask = MaskData(i.Mask),
             };
         }
 
@@ -223,12 +232,20 @@ public static partial class FileFormat
         var dto = JsonSerializer.Deserialize<DocDto>(ReadEntry(entry, MaxJsonBytes)) ?? throw new InvalidDataException(L.T("내용이 비어 있습니다."));
         if (dto.Items.Count > MaxItems) throw new InvalidDataException(L.T("물체가 너무 많습니다."));
         var pixelBudget = MaxTotalImagePixels;
+        var byteBudget = MaxTotalImageBytes;
+        // 이미지 항목은 모두 이것으로 읽는다: 픽셀 수가 작아도 풀리는 크기가 큰 항목이 많으면 시간이 끝없이 든다.
+        byte[] ImageBytes(ZipArchiveEntry e)
+        {
+            var data = ReadEntry(e, Math.Min(MaxImageBytes, byteBudget));
+            byteBudget -= data.Length;
+            return data;
+        }
 
         var doc = new Document { Whiteboard = dto.Whiteboard };
         var bg = zip.GetEntry("bg.png");
         if (bg != null)
         {
-            doc.Background = DecodeImage(ReadEntry(bg, MaxImageBytes), ref pixelBudget);
+            doc.Background = DecodeImage(ImageBytes(bg), ref pixelBudget);
         }
 
         if (dto.Layers.Count > 0)
@@ -259,6 +276,7 @@ public static partial class FileFormat
                 Bg = d.Bg,
                 Cover = d.Cover is { } cover ? CoverMode.Normalize(cover) : CoverMode.Plain,   // 값이 없는 옛 파일은 흐림이었다
                 Text = Cut(d.Text, MaxTextChars),
+                Mask = ReadMask(d.Mask),
             };
             // 옛 파일의 마커는 색의 뜻이 반대였다. 보이던 모습이 유지되게 맞바꾼다.
             if (dto.Version < 2 && kind == ToolKind.Stamp)
@@ -272,7 +290,7 @@ public static partial class FileFormat
             {
                 var ie = d.Image == null ? null : zip.GetEntry(d.Image);
                 if (ie == null) return null;
-                if (!images.TryGetValue(ie.FullName, out var img)) images[ie.FullName] = img = DecodeImage(ReadEntry(ie, MaxImageBytes), ref budget);
+                if (!images.TryGetValue(ie.FullName, out var img)) images[ie.FullName] = img = DecodeImage(ImageBytes(ie), ref budget);
                 item.Picture = img;
             }
             return item;
@@ -296,13 +314,16 @@ public static partial class FileFormat
             {
                 if (history.ExtraItems.Count > MaxItems || history.ExtraLayers.Count > MaxLayers * 10 || history.Backgrounds.Count > 1000)
                     throw new InvalidDataException(L.T("기록이 너무 큽니다."));
+                // 저장할 때는 바탕마다 이름이 다르다. 같은 이름이 되풀이되면 같은 것을 몇 번이고 풀게 만든 파일이다.
+                if (history.Backgrounds.Distinct().Count() != history.Backgrounds.Count)
+                    throw new InvalidDataException(L.T("기록의 바탕 번호가 어긋납니다."));
                 var historyBudget = MaxTotalImagePixels;
                 var layers = doc.Layers.Concat(history.ExtraLayers.Select(l => { var x = FromLayer(l, dto); x.IsBase = false; return x; })).ToList();   // 바탕 층은 지금 목록에만
                 var backgrounds = history.Backgrounds.Select((name, k) =>
                 {
                     if (k == history.CurrentBackground && doc.Background != null) return doc.Background;   // 지금 바탕과 같은 것
                     var entryBg = zip.GetEntry(name) ?? throw new InvalidDataException(L.T("기록의 바탕이 없습니다."));
-                    return DecodeImage(ReadEntry(entryBg, MaxImageBytes), ref historyBudget);
+                    return DecodeImage(ImageBytes(entryBg), ref historyBudget);
                 }).ToList();
                 foreach (var d in history.ExtraItems) loaded.Add(ReadItem(d, layers, ref historyBudget));
                 doc.RestoreHistory(ReadHistory(history, loaded, layers, backgrounds), history.Position);
@@ -319,11 +340,26 @@ public static partial class FileFormat
     /// <summary>PNG/JPG 같은 일반 이미지를 편집용 문서로 연다.</summary>
     public static Document FromImageFile(string path)
     {
-        if (new FileInfo(path).Length > MaxImageBytes) throw new InvalidDataException(L.T("파일이 너무 큽니다."));
-        var budget = MaxImagePixels;
-        var image = DecodeImage(File.ReadAllBytes(path), ref budget);
-        var doc = Document.WithImage(image);
+        var doc = Document.WithImage(ReadImageFile(path));
         doc.SourcePath = path;
         return doc;
+    }
+
+    /// <summary>파일을 붙여넣을 그림 한 장으로. .escs 는 보이는 레이어를 합친 모습이며, 그린 것이 없으면 null.</summary>
+    public static SKImage? PictureFromFile(string path)
+    {
+        if (!path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)) return ReadImageFile(path);
+        using var doc = Load(path);
+        using var bmp = Renderer.Export(doc);
+        if (bmp == null) return null;
+        bmp.SetImmutable();   // 그림이 화소를 복사하지 않고 함께 쓴다 (큰 캔버스에서 메모리가 두 배로 잡히지 않게)
+        return SKImage.FromBitmap(bmp);
+    }
+
+    private static SKImage ReadImageFile(string path)
+    {
+        if (new FileInfo(path).Length > MaxImageBytes) throw new InvalidDataException(L.T("파일이 너무 큽니다."));
+        var budget = MaxImagePixels;
+        return DecodeImage(File.ReadAllBytes(path), ref budget);
     }
 }

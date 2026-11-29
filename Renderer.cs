@@ -7,7 +7,69 @@ public static class Renderer
 {
     private const byte HighlightAlpha = 0x66;
 
+    /// <summary>물체 하나를 그린다. 화면 자르기에 걸친 물체는 보이는 범위 안만.</summary>
     public static void DrawItem(SKCanvas canvas, Item item, SKPaint paint)
+    {
+        if (item.MaskRect() is not { } cut) { DrawWhole(canvas, item, paint); return; }
+        canvas.Save();
+        canvas.ClipRect(cut);
+        DrawWhole(canvas, item, paint);
+        canvas.Restore();
+    }
+
+    /// <summary>
+    /// 물체의 그림이 area 안과 밖에 각각 있는지 (화면 자르기용). 상자만 겹치고 선은 지나가지 않는 경우가 있어
+    /// 걸친 물체는 따로 그려 화소로 확인한다. 가리개와 붙여넣은 그림은 사각형이라 계산으로 안다.
+    /// </summary>
+    internal static (bool Inside, bool Outside) InkSides(Item item, SKRect area)
+    {
+        if (item.Kind is ToolKind.Blur or ToolKind.Image)
+        {
+            var box = item.Kind == ToolKind.Image ? item.PictureRect() : item.Pts.Count >= 2 ? Item.Box(item.Pts[0], item.Pts[^1]) : SKRect.Empty;
+            if (item.MaskRect() is { } m) box = box.IntersectsWith(m) ? SKRect.Intersect(box, m) : SKRect.Empty;
+            var hit = !box.IsEmpty && box.IntersectsWith(area);
+            return (hit, hit && !area.Contains(box));
+        }
+
+        var b = item.Bounds();
+        b.Inflate(item.Width + 4, item.Width + 4);   // 번짐·글자 삐침·화살촉 여유
+        if (!b.IntersectsWith(area)) return (false, true);
+        if (area.Contains(b)) return (true, false);
+
+        const int MaxSide = 2048;
+        var scale = Math.Min(1f, MaxSide / Math.Max(b.Width, b.Height));
+        var w = Math.Max(1, (int)MathF.Ceiling(b.Width * scale));
+        var h = Math.Max(1, (int)MathF.Ceiling(b.Height * scale));
+        using var bmp = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+        using (var canvas = new SKCanvas(bmp))
+        using (var paint = new SKPaint())
+        {
+            canvas.Clear(SKColors.Transparent);
+            canvas.Scale(scale);
+            canvas.Translate(-b.Left, -b.Top);
+            DrawItem(canvas, item, paint);
+        }
+
+        var near = area;
+        near.Inflate(1f / scale, 1f / scale);   // 경계의 번진 1픽셀은 밖으로 치지 않는다
+        bool inside = false, outside = false;
+        var pixels = bmp.GetPixelSpan();
+        for (var y = 0; y < h && !(inside && outside); y++)
+        {
+            var wy = b.Top + (y + 0.5f) / scale;
+            var row = y * bmp.RowBytes;
+            for (var x = 0; x < w; x++)
+            {
+                if (pixels[row + x * 4 + 3] <= 8) continue;   // 알파
+                var wx = b.Left + (x + 0.5f) / scale;
+                if (area.Contains(wx, wy)) inside = true;
+                else if (!near.Contains(wx, wy)) outside = true;
+            }
+        }
+        return (inside, outside);
+    }
+
+    private static void DrawWhole(SKCanvas canvas, Item item, SKPaint paint)
     {
         paint.Reset();
         paint.IsAntialias = true;
@@ -133,7 +195,7 @@ public static class Renderer
         var lh = font.Size * 1.25f;
         var lines = item.Text.Replace("\r", "").Split('\n');
         for (var i = 0; i < lines.Length; i++)
-            canvas.DrawText(lines[i], item.Pts[0].X, item.Pts[0].Y + i * lh + font.Size, SKTextAlign.Left, font, paint);
+            TextRuns.Draw(canvas, lines[i], item.Pts[0].X, item.Pts[0].Y + i * lh + font.Size, font, paint);
     }
 
     /// <summary>바탕색이 "자동"일 때의 마커 안쪽 색: 글자색이 밝으면 검정, 아니면 흰색 (글자가 읽히게).</summary>
@@ -512,13 +574,16 @@ public static class Renderer
         }
         else
         {
+            SKRect? image = null;
             if (doc.Background != null && doc.BaseLayer.Visible)
-                bounds = SKRect.Create(0, 0, doc.Background.Width, doc.Background.Height);
+                bounds = image = SKRect.Create(0, 0, doc.Background.Width, doc.Background.Height);
 
             foreach (var item in doc.Items)
             {
                 if (item.Layer is { Visible: false }) continue;
                 var b = item.Bounds();
+                // 영역 상자는 여유를 두고 잡으므로, 그림이 바탕 밖으로 나가지 않으면 결과를 넓히지 않는다 (자른 크기 그대로 나가게).
+                if (image is { } bg && !bg.Contains(b) && !InkSides(item, bg).Outside) b = SKRect.Intersect(b, bg);
                 bounds = bounds == null ? b : SKRect.Union(bounds.Value, b);
             }
         }

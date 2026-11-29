@@ -49,6 +49,7 @@ public sealed class App : System.Windows.Application
     private const int HotkeyIdPaste = 2;
     private const int HotkeyIdPin = 4;
     private const int HotkeyIdChalk = 3;
+    private const int HotkeyIdFullShot = 5;
     private bool _chalkHotkeyOn;
 
     private TaskbarIcon? _trayIcon;
@@ -78,6 +79,7 @@ public sealed class App : System.Windows.Application
 
         _settings = AppSettings.Load();
         L.Apply(_settings.Language);
+        SessionEnding += (_, _) => EditorWindow.SkipCloseQuestion = true;
         Item.SetFont(_settings.TextFont);
         Item.TextAdjust = _settings.TextSizeAdjust;
         EditOptions.ShapeEdit = _settings.ShapeEdit;
@@ -91,6 +93,7 @@ public sealed class App : System.Windows.Application
         if (dev != null)
         {
             // 개발용 실행은 실제 인스턴스·단축키와 겹치지 않게 단일 인스턴스를 건너뛴다.
+            EditorWindow.SkipCloseQuestion = true;   // 개발용 실행은 스스로 창을 닫으므로 묻지 않는다
             _ = dev.RunAsync(this, _settings);
             return;
         }
@@ -212,6 +215,34 @@ public sealed class App : System.Windows.Application
         RegisterGlobal(HotkeyIdPaste, _settings.PasteHotkey, PasteFromClipboard);
         _hotkeys.Unregister(HotkeyIdPin);
         RegisterGlobal(HotkeyIdPin, _settings.PinImageHotkey, ShowClipboardImage);
+        _hotkeys.Unregister(HotkeyIdFullShot);
+        RegisterGlobal(HotkeyIdFullShot, _settings.FullShotHotkey, () => _ = SaveFullScreenAsync(CursorMonitor()));
+    }
+
+    private static System.Drawing.Rectangle CursorMonitor() => System.Windows.Forms.Screen.FromPoint(CaptureSession.CursorPosition()).Bounds;
+
+    /// <summary>모니터 하나를 찍어 설정한 폴더에 파일로 저장한다. delayMs: 트레이 메뉴가 사라지기를 기다리는 시간.</summary>
+    private async Task SaveFullScreenAsync(System.Drawing.Rectangle monitor, int delayMs = 0)
+    {
+        if (_busy) return;   // 캡처 화면이 떠 있는 동안에는 어두운 덮개가 찍히므로 하지 않는다
+        try
+        {
+            if (delayMs > 0) await Task.Delay(delayMs);
+            SKImage? image;
+            using (var shot = ScreenShot.CaptureVirtualScreen()) image = shot.CropToSkia(monitor);
+            if (image == null) return;
+            if (_settings.SoundOnCapture) ShutterSound.Play(_settings.ShutterVolume);
+            var folder = FullShot.Folder(_settings);
+            var jpg = _settings.FullShotFormat == "jpg";
+            var quality = _settings.JpgQuality;
+            var path = await Task.Run(() => { using (image) return FullShot.Save(image, folder, jpg, quality); });
+            if (_settings.NotifyAfterCapture) Notify(L.F("파일로 저장했습니다: {0}", path), BalloonIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("전체화면 파일 저장 실패: " + ex);
+            Notify(L.T("전체화면을 저장하지 못했습니다: ") + ex.Message, BalloonIcon.Warning);
+        }
     }
 
     private void RegisterGlobal(int id, string key, Action action)
@@ -256,6 +287,11 @@ public sealed class App : System.Windows.Application
         var capture = new MenuItem { Header = L.F("캡처 ({0})", Gesture.Normalize(_settings.CaptureHotkey)) };
         capture.Click += (_, _) => _ = StartCaptureAsync();
         menu.Items.Add(capture);
+
+        var full = new MenuItem { Header = L.F("전체화면 캡처 → 파일 ({0})", Gesture.Normalize(_settings.FullShotHotkey)) };
+        // 누른 순간 커서가 있는 모니터(트레이를 누른 화면)를, 메뉴가 사라진 뒤에 찍는다.
+        full.Click += (_, _) => _ = SaveFullScreenAsync(CursorMonitor(), delayMs: 400);
+        menu.Items.Add(full);
 
         var board = new MenuItem { Header = L.T("빈 화이트보드") };
         board.Click += (_, _) => OpenWhiteboard();
@@ -527,7 +563,11 @@ public sealed class App : System.Windows.Application
 
     private void ExitApp()
     {
-        foreach (var w in Windows.OfType<EditorWindow>().ToList()) w.Close();
+        foreach (var w in Windows.OfType<EditorWindow>().ToList())
+        {
+            w.Close();
+            if (Windows.OfType<EditorWindow>().Contains(w)) return;   // 닫기 확인에서 취소: 종료하지 않는다
+        }
         _hotkeys?.Dispose();
         _trayIcon?.Dispose();
         Shutdown();

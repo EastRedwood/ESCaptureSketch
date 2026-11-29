@@ -228,6 +228,13 @@ public sealed class SettingsWindow : Window
         AddKeyCell(grid, _chalkKey, row, 1);
         row++;
 
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AddCell(grid, KeyName(L.T("전체화면을 파일로 저장 (어디서나)"), Gesture.Normalize(Def.FullShotHotkey)), row, 0);
+        SetupKeyBox(_fullKey, _settings.FullShotHotkey, Def.FullShotHotkey);
+        _keyOwners[_fullKey] = L.T("전체화면을 파일로 저장");
+        AddKeyCell(grid, _fullKey, row, 1);
+        row++;
+
         foreach (var (name, label) in AppSettings.AllKeyLabels(_settings.Favorites.Count))
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -273,6 +280,11 @@ public sealed class SettingsWindow : Window
     private readonly CheckBox _autoStart = new();
     private readonly CheckBox _associate = new();
     private readonly CheckBox _notifyCapture = new();
+    private readonly TextBox _fullKey = new();
+    private readonly TextBox _fullFolder = new() { IsReadOnly = true, Width = 330, VerticalContentAlignment = VerticalAlignment.Center };
+    private readonly RadioButton _fullPng = new() { GroupName = "fullfmt" };
+    private readonly RadioButton _fullJpg = new() { GroupName = "fullfmt" };
+    private readonly CheckBox _confirmClose = new();
     private readonly System.Windows.Controls.Slider _delaySeconds = new();
     private readonly TextBlock _delaySecondsText = new() { Width = 56, VerticalAlignment = VerticalAlignment.Center };
     private readonly CheckBox _soundCapture = new();
@@ -313,6 +325,8 @@ public sealed class SettingsWindow : Window
     private readonly RadioButton _laserFixed = new() { GroupName = "laser" };
     private readonly RadioButton _laserColor = new() { GroupName = "laser" };
     private readonly RadioButton _laserColorWidth = new() { GroupName = "laser" };
+    private readonly RadioButton _laserRainbow = new() { GroupName = "laser" };
+    private readonly RadioButton _laserRainbowWidth = new() { GroupName = "laser" };
     private readonly Border _wbSwatch = new() { Width = 28, Height = 18, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1), BorderBrush = Brushes.Gray, Cursor = System.Windows.Input.Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
     private int _wbColor;
     private readonly RadioButton _themeSystem = new() { GroupName = "theme" };
@@ -392,11 +406,20 @@ public sealed class SettingsWindow : Window
         _pinBorder.Margin = new Thickness(0, 0, 0, 18);
         panel.Children.Add(_pinBorder);
 
+        panel.Children.Add(BuildFullShotSection());
+
         panel.Children.Add(SectionTitle(L.T("알림"), Box(Def.NotifyAfterCapture, L.T("캡"))));
         _notifyCapture.Content = L.T("캡처 후 알림 표시 (클립보드에 복사했다는 알림)");
         _notifyCapture.IsChecked = _settings.NotifyAfterCapture;
         _notifyCapture.Margin = new Thickness(0, 0, 0, 18);
         panel.Children.Add(_notifyCapture);
+
+        panel.Children.Add(SectionTitle(L.T("창 닫기"), Box(Def.ConfirmUnsavedClose, L.T("확"))));
+        _confirmClose.Content = L.T("저장하지 않고 닫을 때 확인 (10초 안에 복사했으면 묻지 않음)");
+        _confirmClose.ToolTip = L.T("연 뒤(또는 저장한 뒤) 바뀐 것이 있고, 그 모습을 10초 안에 Ctrl+C·복사 버튼으로 복사하지 않았으면 닫기 전에 묻습니다.");
+        _confirmClose.IsChecked = _settings.ConfirmUnsavedClose;
+        _confirmClose.Margin = new Thickness(0, 0, 0, 18);
+        panel.Children.Add(_confirmClose);
 
         panel.Children.Add(SectionTitle(L.T("시작")));
         _autoStart.Content = L.T("Windows 시작 시 자동 실행");
@@ -470,16 +493,19 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(SectionTitle(L.T("레이저"), L.T("고정색")));
         var laserRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 18) };
         _laserFixed.Content = L.T("고정색 · 고정 굵기"); _laserColor.Content = L.T("현재색 · 고정 굵기"); _laserColorWidth.Content = L.T("현재색 · 현재 굵기");
+        _laserRainbow.Content = L.T("무지개 · 고정 굵기"); _laserRainbowWidth.Content = L.T("무지개 · 현재 굵기");
         _laserFixed.ToolTip = L.T("적색, 화면에서 늘 같은 굵기");
         _laserColor.ToolTip = L.T("고른 색, 화면에서 늘 같은 굵기");
         _laserColorWidth.ToolTip = L.T("고른 색, 볼펜처럼 고른 굵기");
-        foreach (var rb in new[] { _laserFixed, _laserColor, _laserColorWidth })
+        _laserRainbow.ToolTip = L.T("긋는 대로 색이 바뀜, 화면에서 늘 같은 굵기");
+        _laserRainbowWidth.ToolTip = L.T("긋는 대로 색이 바뀜, 볼펜처럼 고른 굵기");
+        foreach (var rb in new[] { _laserFixed, _laserColor, _laserColorWidth, _laserRainbow, _laserRainbowWidth })
         {
             rb.MinWidth = 0;
             rb.Margin = new Thickness(0, 0, 18, 0);
             laserRow.Children.Add(rb);
         }
-        (_settings.LaserStyle switch { "Color" => _laserColor, "ColorWidth" => _laserColorWidth, _ => _laserFixed }).IsChecked = true;
+        (_settings.LaserStyle switch { "Color" => _laserColor, "ColorWidth" => _laserColorWidth, "Rainbow" => _laserRainbow, "RainbowWidth" => _laserRainbowWidth, _ => _laserFixed }).IsChecked = true;
         panel.Children.Add(laserRow);
 
         panel.Children.Add(SectionTitle(L.T("전체 화면 (F11)"), Box(Def.HideRestoreButton, "F11") + " " + Box(Def.ChalkPassButtonWhenHidden, L.T("창"))));
@@ -569,6 +595,43 @@ public sealed class SettingsWindow : Window
         return panel;
     }
 
+    /// <summary>시스템·캡쳐 탭: 모니터를 바로 파일로 저장하는 기능의 폴더·형식 (단축키는 단축키 탭).</summary>
+    private UIElement BuildFullShotSection()
+    {
+        var box = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var title = SectionTitle(L.T("전체화면을 파일로 저장"), "PNG");
+        title.ToolTip = L.T("커서가 있는 모니터를 바로 파일로 저장합니다. 단축키는 단축키 탭에서, 트레이 우클릭 메뉴에서도 할 수 있습니다.");
+        box.Children.Add(title);
+
+        var folderRow = new StackPanel { Orientation = Orientation.Horizontal };
+        folderRow.Children.Add(new TextBlock { Text = L.T("저장 폴더"), Width = 92, VerticalAlignment = VerticalAlignment.Center });
+        _fullFolder.Text = FullShot.Folder(_settings);
+        _fullFolder.ToolTip = _fullFolder.Text;
+        folderRow.Children.Add(_fullFolder);
+        var browse = new Button { Content = L.T("찾아보기…"), Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(6, 0, 0, 0) };
+        browse.Click += (_, _) => PickFullShotFolder();
+        folderRow.Children.Add(browse);
+        box.Children.Add(folderRow);
+
+        var formatRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        formatRow.Children.Add(new TextBlock { Text = L.T("저장 형식"), Width = 92, VerticalAlignment = VerticalAlignment.Center });
+        _fullPng.Content = "PNG"; _fullJpg.Content = "JPG"; _fullPng.Margin = new Thickness(0, 0, 18, 0);
+        (_settings.FullShotFormat == "jpg" ? _fullJpg : _fullPng).IsChecked = true;
+        _fullJpg.ToolTip = L.T("품질은 아래 `저장` 항목의 JPG 품질을 씁니다.");
+        formatRow.Children.Add(_fullPng);
+        formatRow.Children.Add(_fullJpg);
+        box.Children.Add(formatRow);
+        return box;
+    }
+
+    private void PickFullShotFolder()
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = L.T("저장 폴더"), InitialDirectory = System.IO.Directory.Exists(_fullFolder.Text) ? _fullFolder.Text : "" };
+        if (dlg.ShowDialog(this) != true) return;
+        _fullFolder.Text = dlg.FolderName;
+        _fullFolder.ToolTip = dlg.FolderName;
+    }
+
     private static void OpenLink(string target)
     {
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true }); }
@@ -616,6 +679,8 @@ public sealed class SettingsWindow : Window
         box.Padding = new Thickness(4, 3, 4, 3);
         box.Cursor = Cursors.Hand;
         box.PreviewKeyDown += OnKeyBoxKeyDown;
+        // Windows 는 PrintScreen 의 눌림은 알려 주지 않고 뗌만 알려 준다.
+        box.PreviewKeyUp += (sender, e) => { if (IsPrintScreen(e)) OnKeyBoxKeyDown(sender, e); };
         box.PreviewMouseDown += OnKeyBoxMouseDown;
     }
 
@@ -626,10 +691,12 @@ public sealed class SettingsWindow : Window
         if (n == 0) return;
         var box = (TextBox)sender;
         e.Handled = true;
-        if (box == _captureKey || box == _pasteKey || box == _pinKey || box == _chalkKey) { Say(L.T("어디서나 쓰는 단축키에는 마우스 버튼을 쓸 수 없습니다."), true); return; }
+        if (box == _captureKey || box == _pasteKey || box == _pinKey || box == _chalkKey || box == _fullKey) { Say(L.T("어디서나 쓰는 단축키에는 마우스 버튼을 쓸 수 없습니다."), true); return; }
         box.Text = new Gesture(Keyboard.Modifiers, Key.None, n).ToString();
         WarnIfUsed(box);
     }
+
+    private static bool IsPrintScreen(KeyEventArgs e) => (e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key) == Key.PrintScreen;
 
     // Tab 도 단축키로 받는다 (이 창의 키 칸에서는 Tab 으로 칸을 옮기지 않는다).
     private void OnKeyBoxKeyDown(object sender, KeyEventArgs e)
@@ -665,6 +732,8 @@ public sealed class SettingsWindow : Window
         _pasteKey.Text = Gesture.Normalize(new AppSettings().PasteHotkey);
         _pinKey.Text = Gesture.Normalize(new AppSettings().PinImageHotkey);
         _chalkKey.Text = Gesture.Normalize(new AppSettings().ChalkPassHotkey);
+        _fullKey.Text = Gesture.Normalize(new AppSettings().FullShotHotkey);
+        _fullFolder.Text = FullShot.DefaultFolder; _fullFolder.ToolTip = FullShot.DefaultFolder; _fullPng.IsChecked = true;
         _themeSystem.IsChecked = true;
         _langSystem.IsChecked = true;
         _barName.IsChecked = true;   // 자동 시작은 기본값이 없으므로(첫 실행에 묻는다) 지금 상태를 둔다
@@ -676,6 +745,7 @@ public sealed class SettingsWindow : Window
         _hideRestore.IsChecked = false;
         _passWhenHidden.IsChecked = true;
         _notifyCapture.IsChecked = true;
+        _confirmClose.IsChecked = true;
         _delaySeconds.Value = 3; _soundCapture.IsChecked = false; _soundDelayed.IsChecked = true; _soundCopy.IsChecked = false;
         _jpgQuality.Value = 95; _soundVolume.Value = 100; _pinBorder.IsChecked = true; _associate.IsChecked = true; _textAdjust.Value = 18; _gridCell.Value = 150; _gridLabel.Value = 20; _gridBands.IsChecked = true;
         var def = _fontBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string?)i.Content == "Malgun Gothic");
@@ -735,12 +805,14 @@ public sealed class SettingsWindow : Window
         }
         _settings.ShapeEdit = _shapeEdit.IsChecked == true;
         _settings.TextNewAtCursor = _textNewAtCursor.IsChecked == true;
-        _settings.LaserStyle = _laserColor.IsChecked == true ? "Color" : _laserColorWidth.IsChecked == true ? "ColorWidth" : "Fixed";
+        _settings.LaserStyle = _laserColor.IsChecked == true ? "Color" : _laserColorWidth.IsChecked == true ? "ColorWidth"
+            : _laserRainbow.IsChecked == true ? "Rainbow" : _laserRainbowWidth.IsChecked == true ? "RainbowWidth" : "Fixed";
         EditOptions.LaserStyle = _settings.LaserStyle;
         _settings.HideRestoreButton = _hideRestore.IsChecked == true;
         _settings.ChalkPassButtonWhenHidden = _passWhenHidden.IsChecked == true;
         _settings.ToolbarShowKeys = _barKey.IsChecked == true;
         _settings.NotifyAfterCapture = _notifyCapture.IsChecked == true;
+        _settings.ConfirmUnsavedClose = _confirmClose.IsChecked == true;
         _settings.ShowDefaults = _showDefaults.IsChecked == true;
         _settings.CaptureDelaySeconds = (int)_delaySeconds.Value;
         _settings.SoundOnCapture = _soundCapture.IsChecked == true;
@@ -772,6 +844,10 @@ public sealed class SettingsWindow : Window
         _settings.PasteHotkey = _pasteKey.Text.Trim();
         _settings.PinImageHotkey = _pinKey.Text.Trim();
         _settings.ChalkPassHotkey = _chalkKey.Text.Trim();
+        _settings.FullShotHotkey = _fullKey.Text.Trim();
+        // 기본 폴더 그대로면 비워 둔다 (사진 폴더를 옮겨도 따라가게)
+        _settings.FullShotFolder = string.Equals(_fullFolder.Text, FullShot.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "" : _fullFolder.Text;
+        _settings.FullShotFormat = _fullJpg.IsChecked == true ? "jpg" : "png";
         foreach (var (name, (main, sub)) in _rows)
         {
             _settings.Keys[name] = main.Text.Trim();

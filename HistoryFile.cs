@@ -31,6 +31,7 @@ public static partial class FileFormat
         public int? BgNew { get; set; }
         public float[]? Shift { get; set; }
         public List<GridRangeDto>? Grids { get; set; }
+        public List<MaskDto>? Masks { get; set; }
         public List<int>? Added { get; set; }
         public List<RemovedDto>? Removed { get; set; }
         public List<EditDto>? Edits { get; set; }
@@ -52,11 +53,12 @@ public static partial class FileFormat
     }
 
     private sealed class GridRangeDto { public int Layer { get; set; } public float[] Before { get; set; } = []; public float[] After { get; set; } = []; }
+    private sealed class MaskDto { public int Item { get; set; } public float[]? Before { get; set; } public float[]? After { get; set; } }
     private sealed class RemovedDto { public int Item { get; set; } public int Index { get; set; } }
     private sealed class EditDto { public int Item { get; set; } public float[] Before { get; set; } = []; public float[] After { get; set; } = []; }
     private sealed class WidthDto { public int Item { get; set; } public float Before { get; set; } public float After { get; set; } }
     private sealed class ColorDto { public int Item { get; set; } public uint Before { get; set; } public uint After { get; set; } }
-    private sealed class StateDto { public string Text { get; set; } = ""; public float Width { get; set; } public uint Color { get; set; } public float X { get; set; } public float Y { get; set; } }
+    private sealed class StateDto { public string Text { get; set; } = ""; public float Width { get; set; } public uint Color { get; set; } public float X { get; set; } public float Y { get; set; } public float[]? Mask { get; set; } }
     private sealed class TextEditDto { public int Item { get; set; } public StateDto Before { get; set; } = new(); public StateDto After { get; set; } = new(); }
     private sealed class GridStyleDto { public int Layer { get; set; } public uint ColorBefore { get; set; } public float WidthBefore { get; set; } public uint ColorAfter { get; set; } public float WidthAfter { get; set; } }
 
@@ -80,6 +82,7 @@ public static partial class FileFormat
             foreach (var i in c.Added) It(i);
             foreach (var (i, _) in c.Removed) It(i);
             foreach (var (i, _, _) in c.Edits) It(i);
+            foreach (var (i, _, _) in c.Masks) It(i);
             It(c.WidthItem);
             foreach (var (i, _, _) in c.Widths) It(i);
             foreach (var (i, _, _) in c.Colors) It(i);
@@ -105,7 +108,7 @@ public static partial class FileFormat
         int? B(SKImage? b) => b == null ? null : backgrounds.IndexOf(b);
         static float[]? R(SKRect? r) => r is { } v ? new[] { v.Left, v.Top, v.Right, v.Bottom } : null;
         static float[] Pts(SKPoint[] p) => p.SelectMany(v => new[] { v.X, v.Y }).ToArray();
-        static StateDto S(TextState s) => new() { Text = s.Text, Width = s.Width, Color = (uint)s.Color, X = s.Pos.X, Y = s.Pos.Y };
+        static StateDto S(TextState s) => new() { Text = s.Text, Width = s.Width, Color = (uint)s.Color, X = s.Pos.X, Y = s.Pos.Y, Mask = MaskData(s.Mask) };
 
         return new HistoryDto
         {
@@ -120,6 +123,7 @@ public static partial class FileFormat
                 BgChanged = c.BgChanged, BgOld = c.BgChanged ? B(c.BgOld) : null, BgNew = c.BgChanged ? B(c.BgNew) : null,
                 Shift = c.Shift == default ? null : new[] { c.Shift.X, c.Shift.Y },
                 Grids = c.Grids.Count == 0 ? null : c.Grids.Select(g => new GridRangeDto { Layer = layerIndex[g.layer], Before = R(g.before)!, After = R(g.after)! }).ToList(),
+                Masks = c.Masks.Count == 0 ? null : c.Masks.Select(m => new MaskDto { Item = I(m.item), Before = MaskData(m.before), After = MaskData(m.after) }).ToList(),
                 Added = c.Added.Count == 0 ? null : c.Added.Select(I).ToList(),
                 Removed = c.Removed.Count == 0 ? null : c.Removed.Select(r => new RemovedDto { Item = I(r.item), Index = r.index }).ToList(),
                 Edits = c.Edits.Count == 0 ? null : c.Edits.Select(e => new EditDto { Item = I(e.item), Before = Pts(e.before), After = Pts(e.after) }).ToList(),
@@ -165,7 +169,7 @@ public static partial class FileFormat
             for (var i = 0; i < p.Length; i++) p[i] = new SKPoint(F(a[i * 2]), F(a[i * 2 + 1]));
             return p;
         }
-        static TextState S(StateDto s) => new(Cut(s.Text, MaxTextChars), W(s.Width), new SKColor(s.Color), new SKPoint(F(s.X), F(s.Y)));
+        static TextState S(StateDto s) => new(Cut(s.Text, MaxTextChars), W(s.Width), new SKColor(s.Color), new SKPoint(F(s.X), F(s.Y)), ReadMask(s.Mask));
 
         var list = new List<Command>(dto.Commands.Count);
         foreach (var d in dto.Commands)
@@ -179,6 +183,7 @@ public static partial class FileFormat
                 ActiveBefore = Lo(d.ActiveBefore), ActiveAfter = Lo(d.ActiveAfter),
             };
             foreach (var g in d.Grids ?? []) c.Grids.Add((L(g.Layer), Range(g.Before), Range(g.After)));
+            foreach (var m in d.Masks ?? []) c.Masks.Add((I(m.Item), ReadMask(m.Before), ReadMask(m.After)));
             foreach (var i in d.Added ?? []) c.Added.Add(I(i));
             foreach (var r in d.Removed ?? []) c.Removed.Add((I(r.Item), Math.Max(0, r.Index)));
             foreach (var e in d.Edits ?? []) c.Edits.Add((I(e.Item), Pts(e.Before), Pts(e.After)));

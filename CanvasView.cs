@@ -130,8 +130,8 @@ public sealed class CanvasView : FrameworkElement
         var ri = new SKRectI((int)MathF.Floor(r.Left), (int)MathF.Floor(r.Top), (int)MathF.Ceiling(r.Right), (int)MathF.Ceiling(r.Bottom));
         if (ri.Width < 1 || ri.Height < 1) { RequestFull(); return; }
 
-        Doc.CropTo(ri);
-        FitToView();
+        if (Doc.CropTo(ri) && !LockView) FitToView();   // 칠판은 보는 위치를 옮기지 않는다
+        RequestFull();
     }
 
     private void DrawCropSel(SKCanvas canvas, SKRect r)
@@ -865,7 +865,7 @@ public sealed class CanvasView : FrameworkElement
             return;
         }
 
-        if (_laserNow != null) { LaserMove(ToWorld(pos)); return; }
+        if (_laserNow != null) { LaserMove(ToWorld(pos), Keyboard.Modifiers.HasFlag(ModifierKeys.Shift), Keyboard.Modifiers.HasFlag(ModifierKeys.Control)); return; }
 
         if (_current != null)
         {
@@ -945,6 +945,12 @@ public sealed class CanvasView : FrameworkElement
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         base.OnLostMouseCapture(e);
+        if (_laserNow != null && !IsMouseCaptured)
+        {
+            // 레이저도 같다: 뗀 것을 놓치면 Shift 직선이 사라지지 않고 남는다.
+            if (Mouse.LeftButton == MouseButtonState.Pressed) CaptureMouse(); else LaserEnd();
+            return;
+        }
         if (_current == null || IsMouseCaptured) return;
         if (Mouse.LeftButton == MouseButtonState.Pressed) { CaptureMouse(); return; }
         OnMouseUp(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent, Source = this });
@@ -974,7 +980,7 @@ public sealed class CanvasView : FrameworkElement
 
         if (e.ChangedButton == MouseButton.Left && _laserNow != null)
         {
-            _laserNow = null;   // 꼬리는 계속 사라지는 중이다
+            LaserEnd();
             ReleaseMouseCapture();
             return;
         }
@@ -1194,7 +1200,7 @@ public sealed class CanvasView : FrameworkElement
 
     /// <summary>편집 상태의 점선 상자. 마커는 본체(원)와 꼬리, 선·네모·동그라미·화살표는 선 굵기까지 포함한 영역.</summary>
     /// <summary>손잡이가 있는 물체: 선·화살표(양 끝), 네모·동그라미·블러 상자·붙여넣은 그림(네 모서리), 마커(방향점).</summary>
-    private static bool HasHandles(Item it) => it.Kind switch
+    private static bool HasHandles(Item it) => it.Mask == null && it.Kind switch   // 잘린 물체는 옮기기만 (손잡이로 모양을 바꾸지 않는다)
     {
         ToolKind.Stamp => it.Pts.Count >= 1,
         ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Blur or ToolKind.Image => it.Pts.Count >= 2,
@@ -1337,7 +1343,20 @@ public sealed class CanvasView : FrameworkElement
 
     // ---- 레이저 포인터: 누른 채 움직이면 꼬리가 생기고 시간이 지나며 가늘어지다 사라진다 (그림으로 남지 않음, 저장·복사에 안 나감) ----
     private const double LaserLifeMs = 900;
-    private sealed class LaserTrail { public SKColor Color; public float? Width; public readonly List<(SKPoint P, long T)> Pts = new(); }   // Width: 그림 좌표 굵기, null = 화면에서 고정 굵기
+    private sealed class LaserTrail
+    {
+        public SKColor Color;
+        public float? Width;    // 그림 좌표 굵기, null = 화면에서 고정 굵기
+        public SKPoint Anchor;  // 누른 자리: Shift 직선의 시작점
+        public bool Straight;   // Shift 직선을 보이는 중 (누르고 있는 동안은 사라지지 않는다)
+        public bool Rainbow;    // 그은 거리에 따라 색이 돈다 (Color 는 쓰지 않음)
+        public readonly List<(SKPoint P, long T, float D)> Pts = new();   // D = 누른 자리부터 그은 화면 거리(무지개 색 위치)
+    }
+    private const float LaserRainbowPx = 900f;   // 색이 한 바퀴 도는 화면 거리
+    private const float LaserRainbowStartHue = 270f;   // 보라에서 시작
+    private static SKColor RainbowAt(float d) => SKColor.FromHsv((LaserRainbowStartHue + d / LaserRainbowPx * 360f) % 360f, 100, 100);
+    private const int LaserLineParts = 32;      // 직선을 나눠 두어 놓은 뒤 시작점부터 차례로 사라지게 한다
+    private const double LaserLineSpreadMs = 350;
     private const float LaserFixedPx = 5f;
     private float LaserWidth(LaserTrail t) => t.Width ?? LaserFixedPx / Scale;
     private readonly List<LaserTrail> _lasers = new();
@@ -1354,23 +1373,63 @@ public sealed class CanvasView : FrameworkElement
         _laserNow = new LaserTrail
         {
             Color = EditOptions.LaserStyle is "Color" or "ColorWidth" ? Color : new SKColor(255, 0, 0),
-            Width = EditOptions.LaserStyle == "ColorWidth" ? StrokeWidth : null,
+            Width = EditOptions.LaserStyle is "ColorWidth" or "RainbowWidth" ? StrokeWidth : null,
+            Rainbow = EditOptions.LaserStyle is "Rainbow" or "RainbowWidth",
+            Anchor = w,
         };
-        _laserNow.Pts.Add((w, System.Diagnostics.Stopwatch.GetTimestamp()));
+        _laserNow.Pts.Add((w, System.Diagnostics.Stopwatch.GetTimestamp(), 0));
         _lasers.Add(_laserNow);
         _laserTimer ??= CreateLaserTimer();
         if (!_laserTimer.IsEnabled) _laserTimer.Start();
         ComposeLaser();
     }
 
-    private void LaserMove(SKPoint w)
+    /// <summary>볼펜과 같다: Shift = 누른 자리에서 반듯한 직선(자유 각도), Ctrl+Shift = 15° 단위. Shift 를 떼면 다시 자유롭게 긋는다.</summary>
+    private void LaserMove(SKPoint w, bool shift = false, bool ctrl = false)
     {
         if (_laserNow == null) return;
+        if (shift)
+        {
+            var end = ctrl ? Constrain(_laserNow.Anchor, w, ToolKind.Line) : w;
+            var a = _laserNow.Anchor;
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            _laserNow.Straight = true;
+            _laserNow.Pts.Clear();
+            var length = SKPoint.Distance(a, end) * Scale;
+            for (var i = 0; i <= LaserLineParts; i++)
+            {
+                var k = (float)i / LaserLineParts;
+                _laserNow.Pts.Add((new SKPoint(a.X + (end.X - a.X) * k, a.Y + (end.Y - a.Y) * k), now, length * k));
+            }
+            ComposeLaser();
+            return;
+        }
+        if (_laserNow.Straight)
+        {
+            // 직선을 보이다 Shift 를 뗐다: 직선은 지금부터 사라지기 시작하고 이어서 자유롭게 긋는다.
+            _laserNow.Straight = false;
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (var i = 0; i < _laserNow.Pts.Count; i++) _laserNow.Pts[i] = (_laserNow.Pts[i].P, now, _laserNow.Pts[i].D);
+        }
         var last = _laserNow.Pts[^1].P;
         var dx = w.X - last.X; var dy = w.Y - last.Y;
         if (dx * dx + dy * dy < 1.5f / (Scale * Scale)) return;
-        _laserNow.Pts.Add((w, System.Diagnostics.Stopwatch.GetTimestamp()));
+        _laserNow.Pts.Add((w, System.Diagnostics.Stopwatch.GetTimestamp(), _laserNow.Pts[^1].D + MathF.Sqrt(dx * dx + dy * dy) * Scale));
         ComposeLaser();
+    }
+
+    /// <summary>버튼을 놓았다. 직선은 시작점부터 차례로 사라지게 시각을 벌려 둔다.</summary>
+    private void LaserEnd()
+    {
+        if (_laserNow is { Straight: true } line)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var spread = LaserLineSpreadMs * System.Diagnostics.Stopwatch.Frequency / 1000.0;
+            var n = line.Pts.Count - 1;
+            for (var i = 0; i <= n; i++) line.Pts[i] = (line.Pts[i].P, now - (long)(spread * (n - i) / Math.Max(1, n)), line.Pts[i].D);
+            line.Straight = false;
+        }
+        _laserNow = null;   // 꼬리는 계속 사라지는 중이다
     }
 
     private System.Windows.Threading.DispatcherTimer CreateLaserTimer()
@@ -1378,7 +1437,7 @@ public sealed class CanvasView : FrameworkElement
         var t = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
         t.Tick += (_, _) =>
         {
-            foreach (var tr in _lasers) tr.Pts.RemoveAll(p => MsSince(p.T) > LaserLifeMs);
+            foreach (var tr in _lasers) if (!(tr.Straight && tr == _laserNow)) tr.Pts.RemoveAll(p => MsSince(p.T) > LaserLifeMs);
             _lasers.RemoveAll(tr => tr.Pts.Count == 0 && tr != _laserNow);
             ComposeLaser();
             if (_lasers.Count == 0 && _laserNow == null) { t.Stop(); _laserHasLast = false; }
@@ -1391,7 +1450,7 @@ public sealed class CanvasView : FrameworkElement
     {
         float l = float.MaxValue, tp = float.MaxValue, r = float.MinValue, b = float.MinValue;
         foreach (var tr in _lasers)
-            foreach (var (p, _) in tr.Pts) { l = Math.Min(l, p.X); tp = Math.Min(tp, p.Y); r = Math.Max(r, p.X); b = Math.Max(b, p.Y); }
+            foreach (var (p, _, _) in tr.Pts) { l = Math.Min(l, p.X); tp = Math.Min(tp, p.Y); r = Math.Max(r, p.X); b = Math.Max(b, p.Y); }
         SKRectI? now = null;
         if (l <= r)
         {
@@ -1409,7 +1468,7 @@ public sealed class CanvasView : FrameworkElement
     private void DrawLaser(SKCanvas canvas)
     {
         if (_lasers.Count == 0) return;
-        // Excalidraw 처럼 번짐·밝은 속 없이 순수한 한 색 선: 머리는 굵고 오래된 꼬리일수록 가늘다.
+        // Excalidraw 처럼 번짐·밝은 속 없이 순수한 선(한 색 또는 무지개): 머리는 굵고 오래된 꼬리일수록 가늘다.
         using var p = new SKPaint { Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, IsAntialias = true };
         foreach (var tr in _lasers)
         {
@@ -1417,17 +1476,34 @@ public sealed class CanvasView : FrameworkElement
             var baseW = LaserWidth(tr);
             for (var i = 1; i < n; i++)
             {
-                var life = 1 - Math.Clamp(MsSince(tr.Pts[i].T) / LaserLifeMs, 0, 1);   // 1 = 방금, 0 = 사라짐
+                var life = tr.Straight && tr == _laserNow ? 1 : 1 - Math.Clamp(MsSince(tr.Pts[i].T) / LaserLifeMs, 0, 1);   // 1 = 방금, 0 = 사라짐
                 if (life <= 0) continue;
                 p.StrokeWidth = baseW * (0.12f + 0.88f * (float)life);   // 오래된 쪽일수록 가늘어진다
-                p.Color = tr.Color.WithAlpha((byte)(255 * Math.Min(1.0, life * 2.5)));   // 끝에서만 옅어진다
-                canvas.DrawLine(tr.Pts[i - 1].P, tr.Pts[i].P, p);
+                var alpha = (byte)(255 * Math.Min(1.0, life * 2.5));   // 끝에서만 옅어진다
+                var (from, to) = (tr.Pts[i - 1], tr.Pts[i]);
+                if (!tr.Rainbow)
+                {
+                    p.Color = tr.Color.WithAlpha(alpha);
+                    canvas.DrawLine(from.P, to.P, p);
+                    continue;
+                }
+                // 빠르게 그으면 한 구간이 길어 색이 끊겨 보이므로 잘게 나눠 칠한다.
+                var parts = Math.Clamp((int)MathF.Ceiling((to.D - from.D) / 8f), 1, 64);
+                var prev = from.P;
+                for (var s = 1; s <= parts; s++)
+                {
+                    var k = (float)s / parts;
+                    var next = new SKPoint(from.P.X + (to.P.X - from.P.X) * k, from.P.Y + (to.P.Y - from.P.Y) * k);
+                    p.Color = RainbowAt(from.D + (to.D - from.D) * k).WithAlpha(alpha);
+                    canvas.DrawLine(prev, next, p);
+                    prev = next;
+                }
             }
         }
         // 누르고 있는 동안 머리 부분의 점
         if (_laserNow is { Pts.Count: > 0 })
         {
-            using var f = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = _laserNow.Color.WithAlpha(255) };
+            using var f = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = _laserNow.Rainbow ? RainbowAt(_laserNow.Pts[^1].D) : _laserNow.Color.WithAlpha(255) };
             canvas.DrawCircle(_laserNow.Pts[^1].P, LaserWidth(_laserNow) * 0.6f, f);
         }
     }
@@ -1623,7 +1699,7 @@ public sealed class CanvasView : FrameworkElement
         if (Tool == ToolKind.Select && _text == null && _marquee == null && !_selMoving && !_panning && _floating == null
             && _sel.Count == 1 && _sel[0] is { Kind: ToolKind.Text } it && Doc.Items.Contains(it) && _hasMouse && IsMouseOver)
         {
-            var box = it.TextBounds();
+            var box = it.Bounds();   // 잘린 글자는 보이는 부분 위에서
             box.Inflate(6f / Scale, 6f / Scale);
             if (box.Contains(_lastWorld.X, _lastWorld.Y)) want = it;
         }
@@ -1640,7 +1716,8 @@ public sealed class CanvasView : FrameworkElement
         _armed = null;
         _sel.Clear();
         _lastStamp = null;
-        _reEdit = (index, new TextState(item.Text, item.Width, item.Color, item.Pts[0]));
+        _reEdit = (index, new TextState(item.Text, item.Width, item.Color, item.Pts[0], item.Mask));
+        item.Mask = null;   // 잘린 글자를 다시 쓰면 전체 글자가 돌아온다
         Doc.Items.RemoveAt(index);
         _text = item;
         _textBase = item.Text;
@@ -1704,15 +1781,19 @@ public sealed class CanvasView : FrameworkElement
         RequestFull();
     }
 
+    /// <summary>복사·잘라내기의 대상: 선택 도구로 고른 물체들, 없으면 편집 상태(점선 상자)인 물체. 둘 다 없으면 null.</summary>
+    private List<Item>? ClipTargets()
+        => _sel.Count > 0 ? _sel.ToList()
+            : _lastStamp is { } edit && Doc.Items.Contains(edit) ? new List<Item> { edit } : null;
+
     /// <summary>
-    /// 선택 도구로 고른 물체들만 그림으로 만들어 toClipboard 에 넘긴다 (지우지 않는다).
-    /// 고른 것이 없으면 null. 그리자마자 생기는 편집 상태(점선 상자)는 고른 것으로 치지 않는다 (그때의 복사는 화면 전체).
+    /// 고른(편집 상태인) 물체들만 그림으로 만들어 toClipboard 에 넘긴다 (지우지 않는다). 대상이 없으면 null.
     /// </summary>
     public bool? CopySelection(Func<SKBitmap, IReadOnlyList<Item>, bool> toClipboard)
     {
-        if (_sel.Count == 0 || _selMoving) return null;
-        using var bmp = Renderer.ExportItems(Doc, _sel);
-        return bmp != null && toClipboard(bmp, _sel.OrderBy(i => Doc.Items.IndexOf(i)).ToList());
+        if (_floating != null || _selMoving || ClipTargets() is not { } targets) return null;   // 끌고 있는 중에는 없음
+        using var bmp = Renderer.ExportItems(Doc, targets);
+        return bmp != null && toClipboard(bmp, targets.OrderBy(i => Doc.Items.IndexOf(i)).ToList());
     }
 
     /// <summary>
@@ -1722,9 +1803,7 @@ public sealed class CanvasView : FrameworkElement
     public bool? CutSelection(Func<SKBitmap, IReadOnlyList<Item>, bool> toClipboard)
     {
         if (_floating != null || _selMoving) return null;   // 끌고 있는 중
-        var targets = _sel.Count > 0 ? _sel.ToList()
-            : _lastStamp is { } edit && Doc.Items.Contains(edit) ? new List<Item> { edit } : null;
-        if (targets == null) return null;
+        if (ClipTargets() is not { } targets) return null;
 
         using var bmp = Renderer.ExportItems(Doc, targets);
         if (bmp == null || !toClipboard(bmp, targets.OrderBy(i => Doc.Items.IndexOf(i)).ToList())) return false;
@@ -2047,6 +2126,16 @@ public sealed class CanvasView : FrameworkElement
     private static SKRect StampBox(Item it)
     {
         if (it.Kind != ToolKind.Stamp) return it.Bounds();
+        if (it.MaskRect() is { } cut)
+        {
+            var whole = StampShape(it);
+            return whole.IntersectsWith(cut) ? SKRect.Intersect(whole, cut) : it.Bounds();
+        }
+        return StampShape(it);
+    }
+
+    private static SKRect StampShape(Item it)
+    {
 
         var c = it.Pts[0];
         var r = Item.StampRadius(it.Width);
@@ -2258,7 +2347,7 @@ public sealed class CanvasView : FrameworkElement
             }
             else
             {
-                var after = new TextState(t.Text, t.Width, t.Color, t.Pts[0]);
+                var after = new TextState(t.Text, t.Width, t.Color, t.Pts[0], t.Mask);
                 if (after != re.Before) Doc.Push(new Command { TextEdit = (t, re.Before, after) });
             }
         }

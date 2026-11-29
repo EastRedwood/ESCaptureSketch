@@ -10,6 +10,7 @@ using Color = System.Windows.Media.Color;
 using FontFamily = System.Windows.Media.FontFamily;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using ListBox = System.Windows.Controls.ListBox;
+using Orientation = System.Windows.Controls.Orientation;
 
 namespace ESCaptureSketch;
 
@@ -83,6 +84,38 @@ public sealed class ManualWindow : Window
         ThemeService.Changed += Render;
         Closed += (_, _) => ThemeService.Changed -= Render;
         PreviewKeyDown += OnKey;
+        _viewer.PreviewMouseWheel += OnWheel;
+        Loaded += (_, _) => WidenScrollBar();
+    }
+
+    private const double WheelPixelsPerLine = 45;    // Windows 기본(3줄)에서 휠 한 칸에 135px (기본 동작의 약 3배)
+    private const double ScrollBarScale = 1.6;       // 본문 스크롤바 두께
+
+    private void OnWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;   // Ctrl+휠은 원래 동작(확대)대로
+        if (FindScrollViewer(_viewer) is not { } scroll) return;
+        var lines = SystemParameters.WheelScrollLines;                  // Windows 설정. -1 = 한 화면씩
+        var step = lines < 0 ? scroll.ViewportHeight : lines * WheelPixelsPerLine;
+        scroll.ScrollToVerticalOffset(scroll.VerticalOffset - e.Delta / 120.0 * step);
+        e.Handled = true;
+    }
+
+    /// <summary>테마의 스크롤바는 가늘어 잡기 어려우므로 본문의 세로 스크롤바를 옆으로 넓힌다.</summary>
+    private void WidenScrollBar()
+    {
+        foreach (var bar in Descendants<System.Windows.Controls.Primitives.ScrollBar>(_viewer))
+            if (bar.Orientation == Orientation.Vertical) bar.LayoutTransform = new ScaleTransform(ScrollBarScale, 1);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found) yield return found;
+            foreach (var deeper in Descendants<T>(child)) yield return deeper;
+        }
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -115,6 +148,7 @@ public sealed class ManualWindow : Window
         _side.Background = Solid(dark ? 0x191919 : 0xEAEAEA);
         _toc.Items.Clear();
         _viewer.Document = BuildDocument(_text);
+        if (IsLoaded) Dispatcher.BeginInvoke(new Action(WidenScrollBar), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private static SolidColorBrush Solid(int rgb)

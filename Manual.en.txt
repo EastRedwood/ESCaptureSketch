@@ -72,6 +72,13 @@ Normally rectangle and window captures after Ctrl+Shift+S only copy to the clipb
 Like full screen capture, but after a delay it captures the monitor where the cursor is. The delay can be changed in settings.
 - Use it for things that disappear when you press a key or move the mouse, for example the emoji panel opened with Win+.
 
+[Saving the screen to a file]
+
+◆ Full screen to file (Ctrl+F12)
+Saves the monitor under the cursor straight to a file. The clipboard and the editor are not touched.
+- Also available from the tray menu, "Capture full screen to file".
+- Set the folder (default: Pictures\ESCaptureSketch) and format (PNG or JPG) in Settings, System & capture, and the shortcut in the Shortcuts tab.
+
 [Opening the clipboard image]
 
 ◆ Paste into the editor (Ctrl+Shift+V)
@@ -124,6 +131,7 @@ Just type anywhere on the canvas and the text appears at the cursor. Drawing a l
   - Text size = hidden offset (20) + settings offset (default 18) + line width
   - While editing, change the line width to change the text size.
   - Set the offset in settings to match your favorite size.
+- Emoji work too. Combined emoji (such as families) show as separate pictures, and skin tones show in the default color.
 - Shift+Enter makes a new line.
 - Text is finished with Enter, with right-click, or when you start new text outside the blue edit box.
 - Text on the clipboard can be pasted with Ctrl+V too.
@@ -140,6 +148,7 @@ Removes what you point at quickly. This is not a graphics tool, so it deletes wh
 Moves several texts and shapes at once.
 - With a single text selected, put the cursor over it and type to add to it.
 - Copy or cut the selection with Ctrl+C or Ctrl+X, and paste with Ctrl+V.
+- Even without the Select tool, a shape, marker or picture that has a dashed box right after drawing can be copied or cut on its own with Ctrl+C or Ctrl+X.
 
 ◆ Pen (Ctrl+1)
 Draws lines.
@@ -170,9 +179,13 @@ Cuts out one part of the image to work on.
 Left drag | Select the area
 Wheel click | Confirm and crop
 Right-click | Cancel
+- Only the selected area is kept and everything outside it is erased. This applies to every layer except hidden ones.
+- A drawing that crosses the edge keeps only the part inside. A cut drawing moves in its cut shape. Cut shapes have no resize handles.
+- If you start typing into a cut text again, the whole text comes back.
 
 ◆ Laser (Alt+1)
 Draws a line that disappears from its start after a few seconds.
+- Hold Shift for a straight line at any angle, or Ctrl+Shift to snap to 15° steps. The straight line stays while the button is held and fades from its start when you let go.
 - Draws attention to a spot for someone watching the same screen, or during a chalkboard briefing.
 - The fixed color and width can be turned off in settings.
 ※ From Ctrl+7 on, keys are hard to reach with one hand, so Alt shortcuts are used.
@@ -233,7 +246,7 @@ F1, F2, F3, F4 | Select the presets from left to right.
 
 [System buttons]
 
-Open | Ctrl+O. Opens PNG, JPG or the program's own escs files. An escs file keeps the whole undo/redo history and the layers, so use it for work you will keep editing.
+Open | Ctrl+O. Opens PNG, JPG or the program's own escs files. An escs file keeps the whole undo/redo history and the layers, so use it for work you will keep editing. If you check 'Load into this window' at the bottom of the open box (Alt+1 toggles it), the file is pasted into the current canvas as a picture instead of opening a new window. The check is remembered. Loading an escs file into the current window brings it in as the final image, without extra information such as its layers.
 Copy | Ctrl+C. Copies the canvas to the clipboard. A shutter sound can be turned on in settings.
 Save | Ctrl+S. For a temporary drawing it asks for a file name. For a drawing opened from a file or already saved (the name is shown at the top left), it keeps saving to that file. PNG, JPG and escs are available.
 Save as | Alt+S. Hidden for temporary drawings; appears once a file is opened or saved. Saves under a new name.
@@ -251,7 +264,7 @@ Grid style | See the grid tool
 [Layers]
 
 Layers keep drawings apart so that one does not interfere with another.
-- Ctrl+C copies everything visible, leaving out hidden layers.
+- Ctrl+C copies everything visible, leaving out hidden layers. If something is selected or has a dashed box, only that is copied (the Copy button always copies everything).
 - Drag ≡ to change the order.
 - Press x on a layer to delete it.
 - Drawings on higher layers appear above lower ones.
@@ -276,6 +289,7 @@ Chooses the background color of the whiteboard from the capture menu.
 Registering a preset every time just for a quick briefing is a nuisance, so a fixed red, fixed width laser is provided.
 - Choose here if you want another color.
 - With the current color and width, saving them as presets is handy.
+- With rainbow, the color changes as you draw: purple, red, yellow, green, blue. Pick a fixed width or the current width.
 
 ◆ Grid
 - Cell size: the size of one cell.
@@ -286,6 +300,12 @@ Shows each default next to its setting, so you can experiment and go back.
 
 ◆ Floating image
 Adds an outline to the floating image so it stands out from the background.
+
+◆ Ask before closing
+On by default; turn it off in Settings, System & capture. It asks before closing a window with changes made since it was opened or saved.
+- No question if you copied the whole view with Ctrl+C or the Copy button within 10 seconds and nothing changed after that.
+- Copying only a selection does not count.
+- In the question window, F1 closes and Esc cancels.
 
 ◆ Save quality
 The default is 95: little visible difference, much smaller files. 100 makes files much larger.

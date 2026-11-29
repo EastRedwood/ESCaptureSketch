@@ -242,7 +242,7 @@ public static class EditOptions
 {
     public static bool ShapeEdit { get; set; } = true;
 
-    /// <summary>레이저 모양: "Fixed"(적색·고정 굵기), "Color"(현재 색·고정 굵기), "ColorWidth"(현재 색·현재 굵기).</summary>
+    /// <summary>레이저 모양: "Fixed"(적색·고정 굵기), "Color"(현재 색·고정 굵기), "ColorWidth"(현재 색·현재 굵기), "Rainbow"(무지개·고정 굵기), "RainbowWidth"(무지개·현재 굵기).</summary>
     public static string LaserStyle { get; set; } = "Fixed";
 
 }
@@ -272,17 +272,29 @@ public sealed class AppSettings
     public string PasteHotkey { get; set; } = "Ctrl+Shift+V";
     /// <summary>클립보드 이미지만 창으로 띄우는 전역 단축키.</summary>
     public string PinImageHotkey { get; set; } = "Alt+Win+V";
+    /// <summary>커서가 있는 모니터를 바로 파일로 저장하는 전역 단축키. 비우면 사용하지 않는다.</summary>
+    public string FullShotHotkey { get; set; } = "Ctrl+F12";
+    /// <summary>그 파일을 저장할 폴더. 비우면 사진\ESCaptureSketch.</summary>
+    public string FullShotFolder { get; set; } = "";
+    /// <summary>그 파일의 형식: "png" 또는 "jpg".</summary>
+    public string FullShotFormat { get; set; } = "png";
     /// <summary>띄운 이미지 창에 둥근 검은 테두리를 두른다.</summary>
     public bool PinImageBorder { get; set; } = true;
 
     /// <summary>칠판 클릭 통과 켜기/끄기 (칠판이 열려 있는 동안만 전역 단축키). 비우면 사용하지 않는다.</summary>
     public string ChalkPassHotkey { get; set; } = "Ctrl+Shift+B";
 
+    /// <summary>편집창의 열기 상자에 있는 "현재 창에 불러오기" 체크 상태 (마지막에 고른 대로).</summary>
+    public bool OpenPasteHere { get; set; }
+
     /// <summary>캡처한 뒤 편집 프로그램을 열지 (꺼져 있으면 클립보드에만 넣는다).</summary>
     public bool OpenAfterCapture { get; set; }
 
     /// <summary>캡처를 클립보드에 복사한 뒤 알림을 띄울지 (기본 켬).</summary>
     public bool NotifyAfterCapture { get; set; } = true;
+
+    /// <summary>저장하지 않은 내용이 있는 창을 닫을 때 확인할지 (10초 안에 그 모습을 복사했으면 묻지 않음). 기본 켬.</summary>
+    public bool ConfirmUnsavedClose { get; set; } = true;
 
     /// <summary>설정 창의 항목 이름 옆에 "(B: 기본값)"을 표시할지 (기본 끔).</summary>
     public bool ShowDefaults { get; set; }
