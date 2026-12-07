@@ -50,6 +50,8 @@ public sealed class App : System.Windows.Application
     private const int HotkeyIdPin = 4;
     private const int HotkeyIdChalk = 3;
     private const int HotkeyIdFullShot = 5;
+    private const int HotkeyIdQuick = 6;
+    private EditorWindow? _quickBoard;   // 고속 편집으로 연 칠판 (닫히면 null)
     private bool _chalkHotkeyOn;
 
     private TaskbarIcon? _trayIcon;
@@ -83,10 +85,13 @@ public sealed class App : System.Windows.Application
         Item.SetFont(_settings.TextFont);
         Item.TextAdjust = _settings.TextSizeAdjust;
         EditOptions.ShapeEdit = _settings.ShapeEdit;
+        EditOptions.TextCursorFollow = _settings.TextCursorFollow;
         EditOptions.LaserStyle = _settings.LaserStyle;
         GridOptions.Apply(_settings);
         if (!e.Args.Any(a => a.StartsWith("--dump") || a == "--overlaytest")) AutoStart.RefreshPath();
-        ThemeService.SetWhiteboardMode(_settings.Whiteboard, _settings.WhiteboardColor);
+        ThemeService.SetWhiteboardMode(_settings.Whiteboard, _settings.WhiteboardColor, _settings.WhiteboardDotPattern, _settings.WhiteboardForPaste);
+        if (_settings.ChalkLiveBlur is < 0 or > 2) _settings.ChalkLiveBlur = 0;   // 접은 시험 모드(실시간 캡처) 값이 남아 있으면 되돌린다
+        LiveBlur.Mode = _settings.ChalkLiveBlur;
         ThemeService.Apply(_settings.Theme);
 
         var dev = DevCommands.TryParse(e.Args);
@@ -217,7 +222,80 @@ public sealed class App : System.Windows.Application
         RegisterGlobal(HotkeyIdPin, _settings.PinImageHotkey, ShowClipboardImage);
         _hotkeys.Unregister(HotkeyIdFullShot);
         RegisterGlobal(HotkeyIdFullShot, _settings.FullShotHotkey, () => _ = SaveFullScreenAsync(CursorMonitor()));
+        _hotkeys.Unregister(HotkeyIdQuick);
+        RegisterGlobal(HotkeyIdQuick, _settings.QuickEditHotkey, () => _ = QuickEditAsync());
     }
+
+    /// <summary>
+    /// 고속 편집: 스케치 창(편집창·화이트보드·칠판)이 앞에 있거나 고속 편집 칠판이 열려 있으면, 범위를 골라
+    /// 화면에 보이는 대로 클립보드에 넣고 그 창을 닫는다. 둘 다 아니면 커서가 있는 모니터에 메뉴를 숨긴 칠판을 연다.
+    /// 범위 고르기를 취소하거나 복사에 실패하면 창은 그대로 둔다.
+    /// </summary>
+    private async Task QuickEditAsync()
+    {
+        if (_busy) return;
+        var target = ForegroundEditor() ?? _quickBoard;
+        if (target is { IsBlocked: true }) return;   // 대화 상자가 떠 있으면 하지 않는다
+        _busy = true;
+        try
+        {
+            if (target == null)
+            {
+                OpenQuickBoard();
+                if (_settings.SoundOnQuickStart) ShutterSound.PlayStart(_settings.ShutterVolume);
+                return;
+            }
+
+            using var shot = await target.ShootForQuickCaptureAsync();
+            var result = await CaptureSession.SelectRegionAsync(shot);
+            if (result.Kind == CaptureKind.Region)
+            {
+                if (_settings.SoundOnCapture) ShutterSound.Play(_settings.ShutterVolume);
+                if (DeliverCapture(shot, result.Region, openAfter: false)) { target.CloseWithoutAsking(); return; }
+            }
+            target.BringBack();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("고속 편집 실패: " + ex);
+            Notify(L.T("캡처 중 문제가 생겼습니다: ") + ex.Message, BalloonIcon.Error);
+        }
+        finally
+        {
+            _busy = false;
+            MemoryTrimmer.ScheduleTrim(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    /// <summary>지금 맨 앞에 있는 편집창. 편집창에 딸린 대화 상자가 앞에 있으면 그 편집창이다.</summary>
+    private EditorWindow? ForegroundEditor()
+    {
+        var front = User32.GetForegroundWindow();
+        if (front == IntPtr.Zero) return null;
+        var root = User32.GetAncestor(front, 3);   // GA_ROOTOWNER
+        return Windows.OfType<EditorWindow>().FirstOrDefault(w => new System.Windows.Interop.WindowInteropHelper(w).Handle == root);
+    }
+
+    private void OpenQuickBoard()
+    {
+        var screen = CursorMonitor();
+        SKImage? image;
+        using (var shot = ScreenShot.CaptureVirtualScreen()) image = shot.CropToSkia(screen);
+        // 전체 화면 캡쳐 방식: 지금 화면을 그림으로 넣은 편집창을 그 모니터에 전체 화면(F11)으로 연다.
+        var board = _settings.QuickEditMode != "Chalk" && image != null
+            ? CreateQuickCapture(screen, image)
+            : CreateQuickBoard(screen, image);
+        _quickBoard = board;
+        board.Closed += (_, _) => { _quickBoard = null; MemoryTrimmer.ScheduleTrim(TimeSpan.FromSeconds(10)); };
+        board.Show();
+        board.BringBack();
+    }
+
+    internal EditorWindow CreateQuickBoard(System.Drawing.Rectangle screen, SKImage? backdrop)
+        => new(new Document { Chalkboard = true, Backdrop = backdrop }, _settings, L.T("ESCaptureSketch — 고속 편집"), screen) { StartMenuHidden = true };
+
+    internal EditorWindow CreateQuickCapture(System.Drawing.Rectangle screen, SKImage image)
+        => new(Document.WithImage(image), _settings, L.T("ESCaptureSketch — 고속 편집"), quickScreen: screen) { StartMenuHidden = true };
 
     private static System.Drawing.Rectangle CursorMonitor() => System.Windows.Forms.Screen.FromPoint(CaptureSession.CursorPosition()).Bounds;
 
@@ -232,11 +310,7 @@ public sealed class App : System.Windows.Application
             using (var shot = ScreenShot.CaptureVirtualScreen()) image = shot.CropToSkia(monitor);
             if (image == null) return;
             if (_settings.SoundOnCapture) ShutterSound.Play(_settings.ShutterVolume);
-            var folder = FullShot.Folder(_settings);
-            var jpg = _settings.FullShotFormat == "jpg";
-            var quality = _settings.JpgQuality;
-            var path = await Task.Run(() => { using (image) return FullShot.Save(image, folder, jpg, quality); });
-            if (_settings.NotifyAfterCapture) Notify(L.F("파일로 저장했습니다: {0}", path), BalloonIcon.Info);
+            await SaveImageToFolderAsync(image);
         }
         catch (Exception ex)
         {
@@ -245,11 +319,30 @@ public sealed class App : System.Windows.Application
         }
     }
 
+    /// <summary>찍은 그림을 전체화면 파일 저장과 같은 폴더·형식으로 저장한다. image 는 여기서 해제한다.</summary>
+    private async Task SaveImageToFolderAsync(SKImage image)
+    {
+        try
+        {
+            var folder = FullShot.Folder(_settings);
+            var jpg = _settings.FullShotFormat == "jpg";
+            var quality = _settings.JpgQuality;
+            var path = await Task.Run(() => { using (image) return FullShot.Save(image, folder, jpg, quality); });
+            if (_settings.NotifyAfterCapture) Notify(L.F("파일로 저장했습니다: {0}", path), BalloonIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("파일 저장 실패: " + ex);
+            Notify(L.T("파일로 저장하지 못했습니다: ") + ex.Message, BalloonIcon.Warning);
+        }
+    }
+
     private void RegisterGlobal(int id, string key, Action action)
     {
         if (string.IsNullOrEmpty(key)) return;   // 비운 키는 등록하지 않는다
-        if (!_hotkeys!.Register(id, key, action))
-            Notify(L.F("단축키 등록 실패: {0} (다른 프로그램이 이미 사용 중입니다)", Gesture.Normalize(key)), BalloonIcon.Warning);
+        if (_hotkeys!.Register(id, key, action)) return;
+        _hotkeyFailures.Add(Gesture.Normalize(key));
+        Notify(L.F("단축키 등록 실패: {0} (다른 프로그램이 이미 사용 중입니다)", Gesture.Normalize(key)), BalloonIcon.Warning);
     }
 
     /// <summary>칠판이 하나라도 열려 있으면 칠판 클릭 통과 키를 전역 단축키로 등록하고, 모두 닫히면 해제한다.</summary>
@@ -381,6 +474,14 @@ public sealed class App : System.Windows.Application
                     DeliverCapture(shot, result.Region, result.OpenAfter);
                     return;
 
+                case CaptureKind.Save:
+                {
+                    if (shot.CropToSkia(result.Region) is not { } picked) return;
+                    if (_settings.SoundOnCapture) ShutterSound.Play(_settings.ShutterVolume);
+                    _ = SaveImageToFolderAsync(picked);
+                    return;
+                }
+
                 case CaptureKind.Delayed:
                 {
                     // 모드 바가 닫힌 채 기다렸다가 그때의 화면을 새로 찍는다. 기다리는 동안 다른 창을 자유롭게 다룰 수 있다.
@@ -408,14 +509,14 @@ public sealed class App : System.Windows.Application
     private int DelaySeconds => Math.Clamp(_settings.CaptureDelaySeconds, 1, 30);
 
     /// <summary>찍은 화면의 region 을 편집창으로 열거나 클립보드에 넣는다.</summary>
-    private void DeliverCapture(ScreenShot shot, System.Drawing.Rectangle region, bool openAfter)
+    private bool DeliverCapture(ScreenShot shot, System.Drawing.Rectangle region, bool openAfter)
     {
         var image = shot.CropToSkia(region);
-        if (image == null) return;
+        if (image == null) return false;
         if (openAfter)
         {
             OpenEditor(Document.WithImage(image), "ESCaptureSketch");
-            return;
+            return true;
         }
 
         // 기본: 클립보드에만 넣고 창은 열지 않는다.
@@ -424,9 +525,18 @@ public sealed class App : System.Windows.Application
         // 복사 성공 알림은 설정에서 끌 수 있다. 실패 알림은 항상 보인다.
         if (!copied) Notify(L.T("클립보드가 사용 중이라 복사하지 못했습니다."), BalloonIcon.Warning);
         else if (_settings.NotifyAfterCapture) Notify(L.F("클립보드에 복사했습니다 ({0}×{1})", region.Width, region.Height), BalloonIcon.Info);
+        return copied;
     }
 
-    internal void OpenSettings() => SettingsWindow.ShowSingle(_settings, () => { RefreshHotkey(); RebuildMenu(); });
+    internal void OpenSettings() => SettingsWindow.ShowSingle(_settings, () =>
+    {
+        _hotkeyFailures.Clear();
+        RefreshHotkey();
+        RebuildMenu();
+        return _hotkeyFailures.Count > 0 ? string.Join(", ", _hotkeyFailures) : null;
+    });
+
+    private readonly List<string> _hotkeyFailures = new();   // 설정 창에 알릴, 등록하지 못한 전역 단축키
 
     internal void OpenDocument(Document doc, string title) => OpenEditor(doc, title);
 
@@ -471,7 +581,10 @@ public sealed class App : System.Windows.Application
     internal static Document? DocumentFromClipboard()
     {
         var image = ImageFromClipboard();
-        return image == null ? null : Document.WithImage(image);
+        if (image == null) return null;
+        var doc = Document.WithImage(image);
+        doc.FromClipboard = true;
+        return doc;
     }
 
     /// <summary>잘라내기가 넣는 투명 포함 PNG 의 클립보드 형식 이름. 다른 프로그램이 클립보드를 바꾸면 함께 사라진다.</summary>
@@ -636,7 +749,7 @@ internal abstract class DevCommands
         {
             try
             {
-                SettingsWindow.ShowSingle(settings, () => { });
+                SettingsWindow.ShowSingle(settings, () => null);
                 await Task.Delay(1200);
                 var w = app.Windows.OfType<SettingsWindow>().First();
                 if (int.TryParse(Environment.GetEnvironmentVariable("ESCAPTURESKETCH_DEBUG_TAB"), out var tab)) { w.SelectTab(tab); await Task.Delay(500); }

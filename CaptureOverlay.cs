@@ -19,9 +19,9 @@ using Size = System.Windows.Size;
 
 namespace ESCaptureSketch;
 
-public enum CaptureKind { Cancelled, Region, Whiteboard, Chalkboard, Delayed, Load }
+public enum CaptureKind { Cancelled, Region, Whiteboard, Chalkboard, Delayed, Load, Save }
 
-public enum CaptureMode { Rect = 1, Window = 2, FullScreen = 3, Whiteboard = 4, Close = 5, Chalkboard = 7, Delayed = 8, Load = 9 }
+public enum CaptureMode { Rect = 1, Window = 2, FullScreen = 3, Whiteboard = 4, Close = 5, Chalkboard = 7, Delayed = 8, Load = 9, Save = 10 }
 
 public readonly record struct CaptureResult(CaptureKind Kind, Rectangle Region, bool OpenAfter = false);
 
@@ -42,6 +42,12 @@ public sealed class CaptureSession
     private bool _dragging;
     private Point _dragStart;
     private bool _finished;
+    private List<EditorWindow> _loweredBoards = new();   // 고르는 동안 항상 위를 풀어 둔 칠판·고속 편집 캡쳐 창
+
+    /// <summary>범위만 고른다 (모드 바와 숫자 키 없음). 고속 편집에서 쓴다.</summary>
+    internal bool RegionOnly { get; private init; }
+
+    public static Task<CaptureResult> SelectRegionAsync(ScreenShot shot) => new CaptureSession(shot, false) { RegionOnly = true }.RunAsync();
 
     /// <summary>"x초 후 전체화면"의 초 (모드 바 표시용).</summary>
     internal int DelaySeconds { get; }
@@ -80,6 +86,11 @@ public sealed class CaptureSession
             var w = new OverlayWindow(screen.Bounds, _shot.CreateSourceFor(screen.Bounds), this);
             _overlays.Add(w);
         }
+
+        // 항상 위인 칠판은 새로 띄우는 오버레이보다 앞에 남아 범위 지정이 보이지도 눌리지도 않으므로, 고르는 동안만 항상 위를 푼다.
+        // 화면은 이미 찍어 두었으므로 칠판이 뒤로 가도 보이는 그림은 같다.
+        _loweredBoards = System.Windows.Application.Current.Windows.OfType<EditorWindow>().Where(e => e.CoversScreen && e.Topmost).ToList();
+        foreach (var board in _loweredBoards) board.Topmost = false;
 
         foreach (var w in _overlays) { w.Show(); w.SetOpenAfter(_openAfter); }
 
@@ -154,7 +165,7 @@ public sealed class CaptureSession
     {
         if (_finished) return;
 
-        if (_mode == CaptureMode.Rect)
+        if (_mode is CaptureMode.Rect or CaptureMode.Save)
         {
             _dragging = true;
             _dragStart = CursorPosition();
@@ -170,7 +181,7 @@ public sealed class CaptureSession
     {
         if (_finished) return;
 
-        if (_mode == CaptureMode.Rect && _dragging)
+        if (_mode is CaptureMode.Rect or CaptureMode.Save && _dragging)
         {
             var r = Normalize(_dragStart, CursorPosition());
             foreach (var o in _overlays) o.SetSelection(r);
@@ -183,7 +194,7 @@ public sealed class CaptureSession
 
     internal void MouseUp()
     {
-        if (_finished || _mode != CaptureMode.Rect || !_dragging) return;
+        if (_finished || _mode is not (CaptureMode.Rect or CaptureMode.Save) || !_dragging) return;
 
         _dragging = false;
         var r = Normalize(_dragStart, CursorPosition());
@@ -195,7 +206,8 @@ public sealed class CaptureSession
             return;
         }
 
-        Finish(new CaptureResult(CaptureKind.Region, r));
+        // 파일저장(F1)으로 고른 범위는 클립보드 대신 파일로 보낸다.
+        Finish(new CaptureResult(_mode == CaptureMode.Save ? CaptureKind.Save : CaptureKind.Region, r));
     }
 
     /// <summary>드래그 중 우클릭: 그 드래그만 무르고, 아니면 전체 취소.</summary>
@@ -251,6 +263,7 @@ public sealed class CaptureSession
         foreach (var o in _overlays) o.Finish();
         foreach (var o in _overlays) o.Close();
         _overlays.Clear();
+        foreach (var board in _loweredBoards) board.Topmost = true;
 
         // 어느 경로로 끝나든(사각형·창·전체화면·화이트보드·취소) 체크 상태를 결과에 담는다. 담지 않으면 항상 꺼진 값이 전달된다.
         _done.TrySetResult(result with { OpenAfter = _openAfter });
@@ -307,6 +320,11 @@ internal sealed class OverlayWindow : Window
         _frozen.Source = frozen;
         _bright.Source = frozen;
         _bright.Clip = _brightClip;
+        // 소프트웨어 렌더링에서 선택을 끌 때 느려지지 않게: 화면 그림은 화소 그대로(1:1)이므로 보간이 필요 없고,
+        // 선택 범위는 화소에 맞춘 사각형이라 가장자리를 다듬지 않아도 모양이 같다. (큰 범위에서 한 장면 약 68ms → 12ms)
+        RenderOptions.SetBitmapScalingMode(_frozen, BitmapScalingMode.NearestNeighbor);
+        RenderOptions.SetBitmapScalingMode(_bright, BitmapScalingMode.NearestNeighbor);
+        RenderOptions.SetEdgeMode(_bright, EdgeMode.Aliased);
 
         _sizeLabel.Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x10, 0x10, 0x10));
         _sizeLabel.CornerRadius = new CornerRadius(3);
@@ -322,7 +340,8 @@ internal sealed class OverlayWindow : Window
         grid.Children.Add(new System.Windows.Shapes.Rectangle { Fill = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)), IsHitTestVisible = false });
         grid.Children.Add(_bright);
         grid.Children.Add(_layer);
-        grid.Children.Add(BuildModeBar());
+        var bar = BuildModeBar();
+        if (!session.RegionOnly) grid.Children.Add(bar);
         Content = grid;
     }
 
@@ -360,6 +379,7 @@ internal sealed class OverlayWindow : Window
         Add(CaptureMode.FullScreen, L.T("3  전체화면"));
         Add(CaptureMode.Whiteboard, L.T("4  화이트보드"));
         Add(CaptureMode.Chalkboard, L.T("5  칠판"));
+        Add(CaptureMode.Save, L.T("F1  파일저장"));
         Add(CaptureMode.Load, L.T("F2  불러오기"));
 
         panel.Children.Add(new Border { Width = 1, Margin = new Thickness(6, 6, 6, 6), Background = new SolidColorBrush(Color.FromArgb(0x60, 255, 255, 255)) });
@@ -423,7 +443,8 @@ internal sealed class OverlayWindow : Window
     /// <summary>선택 사각형(가상 화면 픽셀)을 이 모니터 몫으로 그린다. null 이면 지운다.</summary>
     public void SetSelection(Rectangle? region)
     {
-        if (region is not { Width: > 0, Height: > 0 })
+        // 이 모니터에 걸치지 않는 선택은 없는 것으로 친다 (다른 모니터에서 끄는 동안 다시 그리지 않고, 크기 표시도 뜨지 않게).
+        if (region is not { Width: > 0, Height: > 0 } || !region.Value.IntersectsWith(ScreenBounds))
         {
             if (_bar != null) _bar.Opacity = 1;
             _brightClip.Rect = Rect.Empty;
@@ -515,6 +536,8 @@ internal sealed class OverlayWindow : Window
         base.OnKeyDown(e);
         if (_finished) return;
 
+        if (_session.RegionOnly && e.Key != Key.Escape) return;
+
         switch (e.Key)
         {
             case Key.Escape: _session.Cancel(); break;
@@ -525,6 +548,7 @@ internal sealed class OverlayWindow : Window
             case Key.D6 or Key.NumPad6: _session.ToggleOpenAfter(); break;
             case Key.D7 or Key.NumPad7: _session.PickMode(CaptureMode.Delayed); break;
             case Key.D4 or Key.NumPad4: _session.PickMode(CaptureMode.Whiteboard); break;
+            case Key.F1: _session.PickMode(CaptureMode.Save); break;
             case Key.F2: _session.PickMode(CaptureMode.Load); break;
         }
     }

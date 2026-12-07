@@ -35,11 +35,13 @@ public static partial class FileFormat
         public List<int>? Added { get; set; }
         public List<RemovedDto>? Removed { get; set; }
         public List<EditDto>? Edits { get; set; }
+        public List<WidthDto>? Angles { get; set; }   // 돌린 각도 (WidthDto 와 모양이 같다: 물체, 전, 후)
         public int? WidthItem { get; set; }
         public float[]? Width { get; set; }          // [전, 후]
         public List<WidthDto>? Widths { get; set; }
         public List<ColorDto>? Colors { get; set; }
         public TextEditDto? TextEdit { get; set; }
+        public List<LayerMoveDto>? LayerMoves { get; set; }
         public int? GridOriginLayer { get; set; }
         public float[]? GridOrigin { get; set; }     // [전 x, y, 후 x, y]
         public GridStyleDto? GridStyle { get; set; }
@@ -57,6 +59,7 @@ public static partial class FileFormat
     private sealed class RemovedDto { public int Item { get; set; } public int Index { get; set; } }
     private sealed class EditDto { public int Item { get; set; } public float[] Before { get; set; } = []; public float[] After { get; set; } = []; }
     private sealed class WidthDto { public int Item { get; set; } public float Before { get; set; } public float After { get; set; } }
+    private sealed class LayerMoveDto { public int Item { get; set; } public int Before { get; set; } public int After { get; set; } }
     private sealed class ColorDto { public int Item { get; set; } public uint Before { get; set; } public uint After { get; set; } }
     private sealed class StateDto { public string Text { get; set; } = ""; public float Width { get; set; } public uint Color { get; set; } public float X { get; set; } public float Y { get; set; } public float[]? Mask { get; set; } }
     private sealed class TextEditDto { public int Item { get; set; } public StateDto Before { get; set; } = new(); public StateDto After { get; set; } = new(); }
@@ -82,11 +85,13 @@ public static partial class FileFormat
             foreach (var i in c.Added) It(i);
             foreach (var (i, _) in c.Removed) It(i);
             foreach (var (i, _, _) in c.Edits) It(i);
+            foreach (var (i, _, _) in c.Angles) It(i);
             foreach (var (i, _, _) in c.Masks) It(i);
             It(c.WidthItem);
             foreach (var (i, _, _) in c.Widths) It(i);
             foreach (var (i, _, _) in c.Colors) It(i);
             if (c.TextEdit is { } t) It(t.item);
+            foreach (var (i, from, to) in c.LayerMoves) { It(i); La(from); La(to); }
             foreach (var (l, _, _) in c.Grids) La(l);
             La(c.GridOrigin?.layer); La(c.GridStyle?.layer); La(c.GridShape?.layer);
             La(c.LayerAdded); La(c.LayerRemoved); La(c.ActiveBefore); La(c.ActiveAfter);
@@ -96,7 +101,7 @@ public static partial class FileFormat
         return (items, layers, backgrounds);
     }
 
-    private static HistoryDto WriteHistory(Document doc, List<Item> items, List<Layer> layers, List<SKImage> backgrounds, Func<Item, int, ItemDto> toItem)
+    private static HistoryDto WriteHistory(Document doc, List<Item> items, List<Layer> layers, List<SKImage> backgrounds, Func<Item, ItemDto> toItem)
     {
         var itemIndex = new Dictionary<Item, int>();
         for (var i = 0; i < items.Count; i++) itemIndex[items[i]] = i;
@@ -113,7 +118,7 @@ public static partial class FileFormat
         return new HistoryDto
         {
             Position = doc.Position,
-            ExtraItems = items.Skip(doc.Items.Count).Select((item, k) => toItem(item, doc.Items.Count + k)).ToList(),
+            ExtraItems = items.Skip(doc.Items.Count).Select(toItem).ToList(),
             ExtraLayers = layers.Skip(doc.Layers.Count).Select(ToLayer).ToList(),
             Backgrounds = backgrounds.Select((_, k) => $"hbg{k}.png").ToList(),
             CurrentBackground = doc.Background == null ? -1 : backgrounds.IndexOf(doc.Background),
@@ -127,11 +132,13 @@ public static partial class FileFormat
                 Added = c.Added.Count == 0 ? null : c.Added.Select(I).ToList(),
                 Removed = c.Removed.Count == 0 ? null : c.Removed.Select(r => new RemovedDto { Item = I(r.item), Index = r.index }).ToList(),
                 Edits = c.Edits.Count == 0 ? null : c.Edits.Select(e => new EditDto { Item = I(e.item), Before = Pts(e.before), After = Pts(e.after) }).ToList(),
+                Angles = c.Angles.Count == 0 ? null : c.Angles.Select(a => new WidthDto { Item = I(a.item), Before = a.before, After = a.after }).ToList(),
                 WidthItem = c.WidthItem == null ? null : I(c.WidthItem),
                 Width = c.WidthItem == null ? null : new[] { c.WidthBefore, c.WidthAfter },
                 Widths = c.Widths.Count == 0 ? null : c.Widths.Select(w => new WidthDto { Item = I(w.item), Before = w.before, After = w.after }).ToList(),
                 Colors = c.Colors.Count == 0 ? null : c.Colors.Select(x => new ColorDto { Item = I(x.item), Before = (uint)x.before, After = (uint)x.after }).ToList(),
                 TextEdit = c.TextEdit is { } t ? new TextEditDto { Item = I(t.item), Before = S(t.before), After = S(t.after) } : null,
+                LayerMoves = c.LayerMoves.Count == 0 ? null : c.LayerMoves.Select(m => new LayerMoveDto { Item = I(m.item), Before = layerIndex[m.before], After = layerIndex[m.after] }).ToList(),
                 GridOriginLayer = L(c.GridOrigin?.layer),
                 GridOrigin = c.GridOrigin is { } o ? new[] { o.before.X, o.before.Y, o.after.X, o.after.Y } : null,
                 GridStyle = c.GridStyle is { } s ? new GridStyleDto { Layer = layerIndex[s.layer], ColorBefore = s.colorBefore, WidthBefore = s.widthBefore, ColorAfter = s.colorAfter, WidthAfter = s.widthAfter } : null,
@@ -187,10 +194,12 @@ public static partial class FileFormat
             foreach (var i in d.Added ?? []) c.Added.Add(I(i));
             foreach (var r in d.Removed ?? []) c.Removed.Add((I(r.Item), Math.Max(0, r.Index)));
             foreach (var e in d.Edits ?? []) c.Edits.Add((I(e.Item), Pts(e.Before), Pts(e.After)));
+            foreach (var a in d.Angles ?? []) c.Angles.Add((I(a.Item), float.IsFinite(a.Before) ? a.Before % 360f : 0f, float.IsFinite(a.After) ? a.After % 360f : 0f));
             if (d.WidthItem is { } wi && d.Width is { Length: 2 } wv) { c.WidthItem = I(wi); c.WidthBefore = W(wv[0]); c.WidthAfter = W(wv[1]); }
             foreach (var w in d.Widths ?? []) c.Widths.Add((I(w.Item), W(w.Before), W(w.After)));
             foreach (var x in d.Colors ?? []) c.Colors.Add((I(x.Item), new SKColor(x.Before), new SKColor(x.After)));
             if (d.TextEdit is { } t) c.TextEdit = (I(t.Item), S(t.Before), S(t.After));
+            foreach (var m in d.LayerMoves ?? []) c.LayerMoves.Add((I(m.Item), L(m.Before), L(m.After)));
             if (d.GridOriginLayer is { } ol && d.GridOrigin is { Length: 4 } o) c.GridOrigin = (L(ol), new SKPoint(G(o[0]), G(o[1])), new SKPoint(G(o[2]), G(o[3])));
             if (d.GridStyle is { } gs) c.GridStyle = (L(gs.Layer), gs.ColorBefore, W(gs.WidthBefore), gs.ColorAfter, W(gs.WidthAfter));
             if (d.GridShapeLayer is { } hl && d.GridShape is { Length: 2 } h) c.GridShape = (L(hl), Math.Clamp(h[0], 0, 2), Math.Clamp(h[1], 0, 2));

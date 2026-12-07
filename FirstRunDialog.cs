@@ -22,7 +22,7 @@ public static class FirstRunDialog
 
         var panel = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         panel.Children.Add(new TextBlock { Text = L.T("Windows를 시작할 때 ESCaptureSketch를 자동으로 실행할까요?"), TextWrapping = TextWrapping.Wrap, Foreground = ThemeService.Fg, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = L.T("나중에 설정 > 시스템·캡쳐에서 바꿀 수 있습니다."), TextWrapping = TextWrapping.Wrap, Foreground = ThemeService.SubFg, Margin = new Thickness(0, 8, 0, 18) });
+        panel.Children.Add(new TextBlock { Text = L.T("나중에 설정 > 시스템에서 바꿀 수 있습니다."), TextWrapping = TextWrapping.Wrap, Foreground = ThemeService.SubFg, Margin = new Thickness(0, 8, 0, 18) });
 
         var yes = new Button { Content = L.T("자동 실행"), Padding = new Thickness(18, 5, 18, 5), Margin = new Thickness(0, 0, 8, 0) };
         var no = new Button { Content = L.T("하지 않음"), Padding = new Thickness(18, 5, 18, 5), IsCancel = true };

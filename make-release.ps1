@@ -17,6 +17,9 @@ dotnet publish ESCaptureSketch.csproj -c Release -r win-x64 --self-contained fal
     -p:SkipShellRegister=true -p:DebugType=none -p:DebugSymbols=false
 if ($LASTEXITCODE -ne 0) { throw "publish failed" }
 
+# Some native packages ship their own debug symbols (SkiaSharp 3.119.4: libSkiaSharp.pdb).
+Get-ChildItem $stage -Recurse -Filter *.pdb | Remove-Item -Force
+
 # Everything a user needs must be in the package.
 $required = 'ESCaptureSketch.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses\SkiaSharp-THIRD-PARTY-NOTICES.txt',
     'READ-ME-FIRST.txt', 'manual-en.txt',

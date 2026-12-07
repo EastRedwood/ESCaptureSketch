@@ -21,6 +21,44 @@ public sealed class Item
     /// <summary>글자 물체의 내용.</summary>
     public string Text = "";
 
+    /// <summary>시계 방향 회전 각도(도). 네모·동그라미·글자·붙여넣은 그림은 물체의 가운데(RotCenter)를 축으로 돌려 그리고, 선·볼펜은 점을 직접 돌린다. 마커는 점(위치·꼬리)도 돌리고 안의 번호·기호는 이 각도만큼 돈다.</summary>
+    public float Angle;
+
+    /// <summary>각도(Angle)로 돌아가는 종류인가.</summary>
+    public bool UsesAngle => Kind is ToolKind.Rect or ToolKind.Ellipse or ToolKind.Text or ToolKind.Image or ToolKind.Blur;
+
+    /// <summary>회전 손잡이로 돌릴 수 있는가: 잘리지 않았고 점이 있는 그림 종류. 잘린 물체는 잘린 범위가 화면 기준 사각형이라 제외한다.</summary>
+    public bool CanRotate => Pts.Count > 0 && Mask == null
+        && Kind is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Line or ToolKind.Arrow or ToolKind.Stamp or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Text or ToolKind.Image or ToolKind.Blur;
+
+    /// <summary>네모 영역(블러)을 돌린 모양의 길. 부른 쪽이 해제한다.</summary>
+    public SKPath RegionPath()
+    {
+        var r = Box(Pts[0], Pts[^1]);
+        var c = RotCenter();
+        var path = new SKPath();
+        path.MoveTo(RotatePoint(new SKPoint(r.Left, r.Top), c, Angle));
+        path.LineTo(RotatePoint(new SKPoint(r.Right, r.Top), c, Angle));
+        path.LineTo(RotatePoint(new SKPoint(r.Right, r.Bottom), c, Angle));
+        path.LineTo(RotatePoint(new SKPoint(r.Left, r.Bottom), c, Angle));
+        path.Close();
+        return path;
+    }
+
+    /// <summary>돌리기 전 모양의 영역.</summary>
+    public SKRect UprightBounds() => FullBounds();
+
+    /// <summary>돌리기 전 모양의 가운데 (Angle 이 축으로 삼는 점).</summary>
+    public SKPoint RotCenter() { var b = FullBounds(); return new SKPoint(b.MidX, b.MidY); }
+
+    /// <summary>점 p 를 c 둘레로 deg 도(시계 방향) 돌린 점.</summary>
+    public static SKPoint RotatePoint(SKPoint p, SKPoint c, float deg)
+    {
+        var r = deg * MathF.PI / 180f; var cos = MathF.Cos(r); var sin = MathF.Sin(r);
+        var dx = p.X - c.X; var dy = p.Y - c.Y;
+        return new SKPoint(c.X + dx * cos - dy * sin, c.Y + dx * sin + dy * cos);
+    }
+
     /// <summary>붙여넣은 그림(Image 종류). Pts[0] 이 왼쪽 위이고 크기는 그림의 픽셀 크기 그대로다.</summary>
     public SKImage? Picture;
 
@@ -53,6 +91,8 @@ public sealed class Item
 
     /// <summary>칠판의 흐림을 덮을 그림과 그것을 만든 조건 (Cover.Prepare 가 관리, 저장하지 않는다).</summary>
     public SKImage? CoverImage;
+    /// <summary>이번 그리기에서는 시스템 블러 창이 흐림을 맡는다 (칠판 시험 기능, 저장하지 않는다).</summary>
+    public bool LiveBlur;
     public long CoverKey;
 
     /// <summary>칠판의 가리개: 범위를 정한 순간의 뒤 화면과 그 왼쪽 위의 월드 좌표 (저장하지 않는다).</summary>
@@ -62,8 +102,11 @@ public sealed class Item
     /// <summary>마커 값. 1 이상은 숫자, 0=?, -1=!, -2=o, -3=x, -4=별.</summary>
     public int Stamp;
 
-    /// <summary>바탕색(마커 안쪽 색). 0 이면 자동(Renderer.AutoStampFill). 마커의 글자·테두리는 Color.</summary>
+    /// <summary>바탕색(마커·채운 도형의 안쪽 색). 0 이면 자동(Renderer.AutoStampFill). 글자·테두리는 Color.</summary>
     public uint Bg;
+
+    /// <summary>네모·동그라미의 안쪽을 바탕색으로 채웠는가 (Ctrl 을 누르고 그린 것).</summary>
+    public bool Filled;
 
     /// <summary>속한 레이어 번호 (0 = 캡처 이미지 층).</summary>
     public Layer? Layer;
@@ -151,11 +194,10 @@ public sealed class Item
                 {
                     var a = Pts[0];
                     var b = Pts[^1];
-                    var (shaftEnd, head) = ArrowHead(a, b, Width);
+                    var (shaftEnd, _) = ArrowHead(a, b, Width);
                     p.MoveTo(a);
                     p.LineTo(shaftEnd);
                     // 머리는 채운 삼각형이라 별도 경로로 둔다 (Render 에서 처리).
-                    _ = head;
                 }
                 break;
         }
@@ -216,6 +258,25 @@ public sealed class Item
     /// <summary>선 굵기까지 포함한, 보이는 부분의 영역.</summary>
     public SKRect Bounds()
     {
+        var full = RotatedBounds();
+        if (MaskRect() is not { } cut) return full;
+        return full.IntersectsWith(cut) ? SKRect.Intersect(full, cut) : SKRect.Create(cut.MidX, cut.MidY, 0, 0);
+    }
+
+    /// <summary>잘림을 따지지 않고, 돌렸으면 돌린 모양을 감싸는 상자.</summary>
+    public SKRect RotatedBounds()
+    {
+        var full = FullBounds();
+        if (Angle == 0 || !UsesAngle) return full;
+        var rad = Angle * MathF.PI / 180f;
+        var cos = MathF.Abs(MathF.Cos(rad)); var sin = MathF.Abs(MathF.Sin(rad));
+        var hw = (full.Width * cos + full.Height * sin) / 2; var hh = (full.Width * sin + full.Height * cos) / 2;
+        return new SKRect(full.MidX - hw, full.MidY - hh, full.MidX + hw, full.MidY + hh);
+    }
+
+    /// <summary>돌리기 전 모양에서 잘림만 따진 영역 (돌린 물체의 충돌 판정은 점을 되돌려 이것과 비교한다).</summary>
+    private SKRect LocalBounds()
+    {
         var full = FullBounds();
         if (MaskRect() is not { } cut) return full;
         return full.IntersectsWith(cut) ? SKRect.Intersect(full, cut) : SKRect.Create(cut.MidX, cut.MidY, 0, 0);
@@ -240,12 +301,13 @@ public sealed class Item
 
         var pad = Kind == ToolKind.Highlighter ? Width * 1.5f : Width * 0.5f;
         if (Kind == ToolKind.Arrow) pad = Math.Max(pad, Math.Max(Width * 4.5f, 14f));
+        if (Kind == ToolKind.Blur) pad = 0;   // 블러의 굵기는 흐림 세기일 뿐 영역(편집 상자)을 넓히지 않는다
         r.Inflate(pad, pad);
         _bounds = r; _hasBounds = true; _boundsCount = Pts.Count; _boundsWidth = Width;
         return r;
     }
 
-    /// <summary>지우개용 충돌 판정. 선분 목록으로 단순화한 점들 (닫힌 도형은 외곽선).</summary>
+    /// <summary>글자가 차지하는 영역 (월드 좌표).</summary>
     public SKRect TextBounds()
     {
         using var font = new SKFont(Face, TextSize(Width));
@@ -328,6 +390,7 @@ public sealed class Item
         return _hit;
     }
 
+    /// <summary>지우개용 충돌 판정.</summary>
     public bool HitTest(SKPoint p, float radius)
     {
         if (MaskRect() is { } cut)   // 잘려 나간 곳은 건드려지지 않는다
@@ -335,6 +398,7 @@ public sealed class Item
             cut.Inflate(radius, radius);
             if (!cut.Contains(p.X, p.Y)) return false;
         }
+        if (Angle != 0 && UsesAngle) p = RotatePoint(p, RotCenter(), -Angle);   // 돌린 물체는 점을 되돌려 돌리기 전 모양과 비교한다
         if (Kind == ToolKind.Text)
         {
             var tb = TextBounds();
@@ -349,7 +413,7 @@ public sealed class Item
         }
         if (Kind == ToolKind.Image)
         {
-            var ib = Bounds();
+            var ib = LocalBounds();
             ib.Inflate(radius, radius);
             return ib.Contains(p.X, p.Y);
         }
@@ -360,8 +424,20 @@ public sealed class Item
             return dx * dx + dy * dy <= r * r;
         }
 
+        // 채운 도형은 안쪽을 건드려도 지워진다.
+        if (Filled && Kind is ToolKind.Rect or ToolKind.Ellipse && Pts.Count >= 2)
+        {
+            var area = Box(Pts[0], Pts[^1]);
+            if (Kind == ToolKind.Rect) { if (area.Contains(p.X, p.Y)) return true; }
+            else if (area.Width > 0 && area.Height > 0)
+            {
+                var ex = (p.X - area.MidX) / (area.Width / 2); var ey = (p.Y - area.MidY) / (area.Height / 2);
+                if (ex * ex + ey * ey <= 1) return true;
+            }
+        }
+
         var reach = radius + (Kind == ToolKind.Highlighter ? Width * 1.5f : Width * 0.5f);
-        var b = Bounds();
+        var b = LocalBounds();
         if (p.X < b.Left - radius || p.X > b.Right + radius || p.Y < b.Top - radius || p.Y > b.Bottom + radius) return false;
 
         var pts = HitPoints();
@@ -417,7 +493,9 @@ public sealed class Command
     /// <summary>물체의 점이 바뀐 것 (옮기기·크기 조절): 바뀌기 전과 후의 점들.</summary>
     public List<(Item item, SKPoint[] before, SKPoint[] after)> Edits = new();
 
-    /// <summary>레이어(격자 층 포함)를 추가한 것: 추가된 층과 목록에서의 위치, 추가 전후의 선택된 층.</summary>
+    /// <summary>물체를 돌린 것(회전 손잡이): 바뀌기 전·후의 각도. 점이 함께 바뀌면 Edits 에도 담는다.</summary>
+    public List<(Item item, float before, float after)> Angles = new();
+
     /// <summary>마커 크기(굵기) 변경: 바꾼 물체와 바뀌기 전·후의 굵기.</summary>
     public Item? WidthItem;
     public float WidthBefore, WidthAfter;
@@ -429,6 +507,10 @@ public sealed class Command
     /// <summary>편집 중이거나 선택한 물체의 색 변경: 물체와 바뀌기 전·후의 색.</summary>
     public List<(Item item, SKColor before, SKColor after)> Colors = new();
 
+    /// <summary>선택한 물체를 다른 층으로 옮긴 것. 전후의 선택된 층은 ActiveBefore·After.</summary>
+    public List<(Item item, Layer before, Layer after)> LayerMoves = new();
+
+    /// <summary>레이어(격자 층 포함)를 추가한 것: 추가된 층과 목록에서의 위치, 추가 전후의 선택된 층.</summary>
     public Layer? LayerAdded;
     public int LayerIndex;
     public Layer? ActiveBefore, ActiveAfter;
@@ -474,6 +556,8 @@ public sealed class Document : IDisposable
     /// <summary>이 문서의 파일: 불러왔거나 새로 저장한 경로 (저장하면 이 파일에 이어서 저장한다). 아직 저장한 적 없으면 null.</summary>
     public string? SourcePath;
     public bool Whiteboard;
+    /// <summary>클립보드 이미지로 시작한 문서 (설정에 따라 빈 바탕에 화이트보드 색).</summary>
+    public bool FromClipboard;
     /// <summary>칠판: 캔버스가 투명하고 뒤의 화면이 그대로 보이는 전체 화면 낙서판 (저장 형식에는 넣지 않는다).</summary>
     public bool Chalkboard;
     /// <summary>칠판을 열 때의 모니터 화면(복사·저장에서 낙서 뒤에 깔린다)과, 그 왼쪽 위의 월드 좌표를 돌려주는 함수.</summary>
@@ -483,8 +567,10 @@ public sealed class Document : IDisposable
     public Func<SKImage?>? CaptureBehind;
     public List<Item> Items = new();
 
-    /// <summary>레이어 목록. 0번은 캡처 이미지(또는 빈 바탕)이고 그 위로 +로 쌓는다.</summary>
-    /// <summary>목록 순서가 그리는 순서다: 앞(0)이 맨 아래, 뒤쪽일수록 위에 그려진다.</summary>
+    /// <summary>
+    /// 레이어 목록. 0번은 캡처 이미지(또는 빈 바탕)이고 그 위로 +로 쌓는다.
+    /// 목록 순서가 그리는 순서다: 앞(0)이 맨 아래, 뒤쪽일수록 위에 그려진다.
+    /// </summary>
     public List<Layer> Layers = new() { new Layer { Name = L.T("0번"), IsBase = true } };
 
     /// <summary>지금 그리는 층. 선택·편집·지우기는 이 층의 물체만 한다.</summary>
@@ -556,9 +642,9 @@ public sealed class Document : IDisposable
         }
         foreach (var it in Items)
         {
-            h.Add(it.Kind); h.Add(it.Color); h.Add(it.Width); h.Add(it.Text); h.Add(it.Picture); h.Add(it.Cover); h.Add(it.Stamp); h.Add(it.Bg);
+            h.Add(it.Kind); h.Add(it.Color); h.Add(it.Width); h.Add(it.Text); h.Add(it.Picture); h.Add(it.Cover); h.Add(it.Stamp); h.Add(it.Bg); h.Add(it.Filled);
             h.Add(it.Layer == null ? -1 : Layers.IndexOf(it.Layer));
-            h.Add(it.Mask);
+            h.Add(it.Mask); h.Add(it.Angle);
             h.Add(it.Pts.Count);
             foreach (var p in it.Pts) { h.Add(p.X); h.Add(p.Y); }
         }
@@ -606,14 +692,15 @@ public sealed class Document : IDisposable
     {
         if (layer.IsBase || !Layers.Contains(layer)) return false;
 
-        var hadItems = false;
-        foreach (var item in Items.Where(i => i.Layer == layer).ToList())
+        var hadItems = Items.RemoveAll(item =>
         {
+            if (item.Layer != layer) return false;
             item.Invalidate();
-            Items.Remove(item);
-            hadItems = true;
-        }
+            return true;
+        }) > 0;
         Layers.Remove(layer);
+        // 이 층을 거쳐 옮긴 기록은 뺀다 (되돌리면 지워진 층으로 가서 보이지 않게 된다).
+        foreach (var c in _history) c.LayerMoves.RemoveAll(m => m.before == layer || m.after == layer);
         if (Active == layer) Active = Layers.LastOrDefault(l => !l.IsGrid) ?? BaseLayer;
 
         // 지운 층을 추가했던 기록은 되살릴 수 없으니 기록에서 뺀다 (지워진 층이 다시 나타나지 않게).
@@ -663,10 +750,10 @@ public sealed class Document : IDisposable
     /// <summary>기록이 달라질 때 (툴바의 다음 개수 갱신용). Changed 와 달리 화면 캐시를 건드리지 않은 변경에도 불린다.</summary>
     public event Action? HistoryChanged;
 
-    /// <summary>이미 반영된 변경을 기록에 올린다. 뒤쪽(다시 실행) 기록은 버려진다. notify 가 false 면 화면 갱신은 부른 쪽이 한다.</summary>
     /// <summary>맨 마지막(가장 최근) 기록. 뒤로 돌아가 있으면(다시 실행 가능한 기록이 있으면) null.</summary>
     public Command? LastIfAtEnd => _pos > 0 && _pos == _history.Count ? _history[_pos - 1] : null;
 
+    /// <summary>이미 반영된 변경을 기록에 올린다. 뒤쪽(다시 실행) 기록은 버려진다. notify 가 false 면 화면 갱신은 부른 쪽이 한다.</summary>
     public void Push(Command cmd, bool notify = true)
     {
         if (_pos < _history.Count) _history.RemoveRange(_pos, _history.Count - _pos);
@@ -717,11 +804,14 @@ public sealed class Document : IDisposable
             if (cmd.ActiveBefore != null && Layers.Contains(cmd.ActiveBefore)) Active = cmd.ActiveBefore;
         }
         foreach (var (item, before, _) in cmd.Edits) { item.Pts = before.ToList(); item.Invalidate(); }
+        foreach (var (item, before, _) in cmd.Angles) item.Angle = before;
         foreach (var (item, before, _) in cmd.Masks) item.Mask = before;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthBefore; cmd.WidthItem.Invalidate(); }
         foreach (var (item, before, _) in cmd.Widths) { item.Width = before; item.Invalidate(); }
         if (cmd.TextEdit is { } tu) Apply(tu.item, tu.before);
         foreach (var (item, before, _) in cmd.Colors) item.Color = before;
+        foreach (var (item, before, _) in cmd.LayerMoves) item.Layer = before;
+        if (cmd.LayerMoves.Count > 0 && cmd.ActiveBefore != null && Layers.Contains(cmd.ActiveBefore)) Active = cmd.ActiveBefore;
         if (cmd.LayerAdded != null)
         {
             Layers.Remove(cmd.LayerAdded);
@@ -729,7 +819,7 @@ public sealed class Document : IDisposable
         }
 
         Changed?.Invoke();
-        if (cmd.LayerAdded != null || cmd.LayerRemoved != null) LayersChanged?.Invoke();
+        if (cmd.LayerAdded != null || cmd.LayerRemoved != null || cmd.LayerMoves.Count > 0) LayersChanged?.Invoke();
         HistoryChanged?.Invoke();
         return true;
     }
@@ -758,11 +848,14 @@ public sealed class Document : IDisposable
             Active = cmd.ActiveAfter != null && Layers.Contains(cmd.ActiveAfter) ? cmd.ActiveAfter : BaseLayer;
         }
         foreach (var (item, _, after) in cmd.Edits) { item.Pts = after.ToList(); item.Invalidate(); }
+        foreach (var (item, _, after) in cmd.Angles) item.Angle = after;
         foreach (var (item, _, after) in cmd.Masks) item.Mask = after;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthAfter; cmd.WidthItem.Invalidate(); }
         foreach (var (item, _, after) in cmd.Widths) { item.Width = after; item.Invalidate(); }
         if (cmd.TextEdit is { } tr) Apply(tr.item, tr.after);
         foreach (var (item, _, after) in cmd.Colors) item.Color = after;
+        foreach (var (item, _, after) in cmd.LayerMoves) item.Layer = after;
+        if (cmd.LayerMoves.Count > 0 && cmd.ActiveAfter != null && Layers.Contains(cmd.ActiveAfter)) Active = cmd.ActiveAfter;
         if (cmd.LayerAdded != null)
         {
             Layers.Insert(Math.Clamp(cmd.LayerIndex, 0, Layers.Count), cmd.LayerAdded);
@@ -770,7 +863,7 @@ public sealed class Document : IDisposable
         }
 
         Changed?.Invoke();
-        if (cmd.LayerAdded != null || cmd.LayerRemoved != null) LayersChanged?.Invoke();
+        if (cmd.LayerAdded != null || cmd.LayerRemoved != null || cmd.LayerMoves.Count > 0) LayersChanged?.Invoke();
         HistoryChanged?.Invoke();
         return true;
     }
@@ -830,6 +923,10 @@ public sealed class Document : IDisposable
             using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque));
             var canvas = surface.Canvas;
             canvas.Clear(Renderer.BackgroundColor(this));
+            canvas.Save();
+            canvas.Translate(-r.Left, -r.Top);
+            Renderer.DrawDots(canvas, this, SKRect.Create(r.Left, r.Top, w, h), 1f);
+            canvas.Restore();
             if (Background != null) canvas.DrawImage(Background, -r.Left, -r.Top);
             cmd.BgChanged = true;
             cmd.BgOld = Background;
@@ -863,15 +960,20 @@ public sealed class Document : IDisposable
     {
         Background?.Dispose();
         Backdrop?.Dispose();
-        Background = null;
-        foreach (var i in Items) { i.Invalidate(); i.Picture?.Dispose(); i.Picture = null; }
+        Background = Backdrop = null;
+        static void Free(Item i)
+        {
+            i.Picture?.Dispose(); i.CoverImage?.Dispose(); i.Snapshot?.Dispose();
+            i.Picture = i.CoverImage = i.Snapshot = null;
+        }
+        foreach (var i in Items) { i.Invalidate(); Free(i); }
         Items.Clear();
         // 실행 취소 기록이 붙잡고 있는 큰 이미지(화면 자르기 전후의 바탕, 취소해서 목록에서 빠진 붙여넣기 그림)도 함께 해제한다.
         foreach (var c in _history)
         {
             c.BgOld?.Dispose(); c.BgNew?.Dispose();
-            foreach (var i in c.Added) { i.Picture?.Dispose(); i.Picture = null; }
-            foreach (var (i, _) in c.Removed) { i.Picture?.Dispose(); i.Picture = null; }
+            foreach (var i in c.Added) Free(i);
+            foreach (var (i, _) in c.Removed) Free(i);
         }
         _history.Clear();
     }

@@ -2,7 +2,7 @@ EScaptureSketch (East Speed CaptureSketch)
 
 1. Why this program exists
 
-EScaptureSketch was made to deliver information quickly: leave a note on the part you want and send it to other people, a notepad app, a web board or an AI.
+ES CaptureSketch is a Windows program that captures the screen in various ways, saves it to a file or pastes it, and lets you quickly sketch notes or type text on the captured image. It was made so that you can quickly leave a note on the part you want and deliver information fast to other people, a notepad app, a web board or an AI.
 
 It is not meant to replace a graphics tool. Instead of advanced editing such as line opacity and filters, it aims for the following.
 
@@ -26,6 +26,7 @@ Capture starts with Ctrl+Shift+S. The following menu appears at the top of the s
 3 | Full screen
 4 | Whiteboard
 5 | Chalkboard
+F1 | Save file
 F2 | Open file
 6 | Open editor after capture
 7 | Full screen after 3 seconds
@@ -35,7 +36,7 @@ Esc | Close
 
 ◆ Rectangle (1)
 Drag an area to capture it and copy it to the clipboard. A Windows notification appears when it is copied.
-※ You can turn the notification off in the System & capture tab of Settings.
+※ You can turn the notification off in the Capture tab of Settings.
 
 ◆ Window (2)
 Captures and copies the window highlighted under the mouse cursor.
@@ -46,6 +47,7 @@ Captures the monitor where the cursor is.
 
 ◆ Whiteboard (4)
 Opens an empty, endless whiteboard. The background follows the theme, and you can choose it in settings.
+The background has a pattern of small squares that grow as you zoom in, so you can tell how far you are zoomed. It also appears in copied, saved and cropped images. It is off by default; turn it on in Settings under Whiteboard > Dot pattern.
 - Use it to sketch a quick idea and pass it on.
 - Paste several images one after another with Ctrl+V for a running briefing. The laser tool is useful here.
 - With several images, keep pasted images and your sketches on separate layers. Otherwise erasing a sketch may erase the image too.
@@ -58,8 +60,16 @@ Makes the canvas transparent so you can sketch over other windows. Useful when y
 - After sketching, press Shift+1 to return to the starting state (see the pin section). Use this to clear everything.
 - Press Ctrl+Shift+B (changeable in settings) to control other programs while the sketch stays. Press again to go back to sketching.
 - The Click-through button left of the F11 button does the same. While it is on, its background is blue and it can still be clicked.
-- The Click-through button stays when panels are hidden with F11 (at the right end if the Restore button is turned off). It can be hidden in Settings, General tab.
-※ The chalkboard does not work over exclusive full-screen programs. Use windowed or borderless windowed mode.
+- The Click-through button stays when panels are hidden with F11. In Settings, Display tab, Chalkboard group, set 'Click-through button' to Hide / Icon / Show (default).
+※ The chalkboard does not work in the 'full-screen mode' used by games. Use windowed or borderless windowed mode.
+  - 'Full-screen mode' here means exclusive full screen: the program takes over the monitor output by itself, so no other window can be drawn on top and the chalkboard is not visible. It is not the same as this app's 'Full screen' capture or the F11 full-screen view.
+  - 'Windowed' is a normal window with a title bar. 'Borderless windowed' is a window without borders sized to the screen. The chalkboard shows on top of both.
+  - In the game's display settings, change 'Fullscreen' to 'Windowed' or 'Borderless (Windowed Fullscreen)' to use it.
+
+◆ Save file (F1)
+Press F1, then drag an area: it is saved straight to a file.
+- The folder and format (PNG or JPG) are the same as for full screen to file (Ctrl+F12).
+- Press 1 to go back to rectangle capture.
 
 ◆ Open file (F2)
 Opens an image file. escs files can be opened too.
@@ -77,7 +87,7 @@ Like full screen capture, but after a delay it captures the monitor where the cu
 ◆ Full screen to file (Ctrl+F12)
 Saves the monitor under the cursor straight to a file. The clipboard and the editor are not touched.
 - Also available from the tray menu, "Capture full screen to file".
-- Set the folder (default: Pictures\ESCaptureSketch) and format (PNG or JPG) in Settings, System & capture, and the shortcut in the Shortcuts tab.
+- Set the folder (default: Pictures\ESCaptureSketch) and format (PNG or JPG) in Settings, Capture tab, and the shortcut in the Shortcuts tab.
 
 [Opening the clipboard image]
 
@@ -108,7 +118,7 @@ Number | Number of actions so far. Scroll over it to step up and down, or click 
 
 To keep actions uninterrupted, the program avoids moving things with the left button. Left-click means creating a new shape or starting a new action. Moving is done by wheel-dragging inside the blue edit box.
 
-Most tools follow the line width. Change it quickly with Shift+scroll wheel or in the right panel.
+Most tools follow the line width. Change it quickly with Shift+scroll wheel or in the right panel. The reset icon in the panel, or Shift+wheel click, sets the default width you chose (7px at first).
 
 Select | Tab
 Pen | Ctrl+1
@@ -133,6 +143,7 @@ Just type anywhere on the canvas and the text appears at the cursor. Drawing a l
   - Set the offset in settings to match your favorite size.
 - Emoji work too. Combined emoji (such as families) show as separate pictures, and skin tones show in the default color.
 - Shift+Enter makes a new line.
+- When you start typing, the mouse pointer moves to just below the left of the text so the cross pointer does not cover it (the text still starts where you clicked). If deleting text leaves the pointer outside the edit box, it moves to the same spot. Turn this off with "Keep the pointer clear of text while typing" in Settings.
 - Text is finished with Enter, with right-click, or when you start new text outside the blue edit box.
 - Text on the clipboard can be pasted with Ctrl+V too.
 - Bold, strikethrough and underline are left out to keep things simple. Draw a line instead.
@@ -146,33 +157,45 @@ Removes what you point at quickly. This is not a graphics tool, so it deletes wh
 
 ◆ Select tool (Tab)
 Moves several texts and shapes at once.
+- Hold Shift to keep the current selection and add to it.
+- Hold Ctrl and drag a range to pick only the topmost object at the center of the range when you release. A click without dragging also works.
+- Shift+Ctrl adds that one object to the current selection.
 - With a single text selected, put the cursor over it and type to add to it.
 - Copy or cut the selection with Ctrl+C or Ctrl+X, and paste with Ctrl+V.
-- Even without the Select tool, a shape, marker or picture that has a dashed box right after drawing can be copied or cut on its own with Ctrl+C or Ctrl+X.
+- Press Del to delete everything selected. It also deletes a shape, marker or picture that has a dashed box right after drawing.
+- While something is selected, or has a dashed box right after drawing, Shift+wheel changes its width (text size for text).
+- A small circle (rotation handle) appears above the dashed box of the selection. Drag it to rotate text, shapes, pictures and lines around the center of the box. Hold Ctrl while dragging to rotate in 15-degree steps.
+  - Shapes, lines, markers and pasted pictures also show the same circle on the dashed box that appears right after you draw (paste) them, so you can rotate them immediately. Text shows no circle while you type or right after; pick it with the Select tool to rotate it.
+  - A marker's position and tail rotate, and the number or symbol inside rotates by the same amount.
+  - Pen, highlighter, line, arrow, rectangle, ellipse, text, markers, pasted pictures and blur (cover) boxes can be rotated. The circle does not appear if the selection contains something cut by a screen crop (cropping it again after rotating could reveal the part that was cut away). A rotated blur turns only its shape; the screen under it is still blurred as it is. Rotating a live blur on the chalkboard changes it from live to blurring the screen at the moment you rotated it.
+  - A rotated rectangle, ellipse, picture or blur cannot be resized by its corners, and rotated text cannot be edited again. Rotate it back first. Undo (Ctrl+Z) reverts a rotation.
+- You can move the selection to another layer. See Layers for details.
 
 ◆ Pen (Ctrl+1)
 Draws lines.
 - Hold Shift for a straight line at any angle.
-- Hold Ctrl+Shift to snap to 15° steps.
+- Hold Ctrl to snap to 15° steps.
 
 ◆ Highlighter (Ctrl+2)
 Draws a thick, translucent line.
 - Hold Shift for a straight line at any angle.
-- Hold Ctrl+Shift to snap to 15° steps.
+- Hold Ctrl to snap to 15° steps.
 
 ◆ Line (Ctrl+3)
 Draws a straight line.
-- Any angle by default; hold Shift to snap to 15° steps.
+- Any angle by default; hold Ctrl to snap to 15° steps.
 - Click and drag the end points to move the line.
 ※ It overlaps with the pen's Shift feature and may be removed later. It is kept for first-time and mouse-only users.
 
 ◆ Rectangle (Ctrl+4)
 Draws a rectangle over the area you drag.
 - Hold Shift to draw a square centered on where you started. This is handier for framing something.
+- Hold Ctrl while drawing to fill the inside with the fill color. With the fill color on auto it is white (black if the current color is light).
 
 ◆ Ellipse (Ctrl+5)
 Draws an ellipse over the area you drag.
 - Hold Shift to draw a circle centered on where you started.
+- Hold Ctrl while drawing to fill the inside with the fill color.
 
 ◆ Crop (Ctrl+6)
 Cuts out one part of the image to work on.
@@ -184,15 +207,15 @@ Right-click | Cancel
 - If you start typing into a cut text again, the whole text comes back.
 
 ◆ Laser (Alt+1)
-Draws a line that disappears from its start after a few seconds.
-- Hold Shift for a straight line at any angle, or Ctrl+Shift to snap to 15° steps. The straight line stays while the button is held and fades from its start when you let go.
+Draws a line that fades away from its start in about a second.
+- Hold Shift for a straight line at any angle, or Ctrl to snap to 15° steps. The straight line stays while the button is held and fades from its start when you let go.
 - Draws attention to a spot for someone watching the same screen, or during a chalkboard briefing.
 - The fixed color and width can be turned off in settings.
 ※ From Ctrl+7 on, keys are hard to reach with one hand, so Alt shortcuts are used.
 
 ◆ Arrow (Alt+2)
 Draws an arrow.
-- Any angle by default; hold Shift to snap to 15° steps.
+- Any angle by default; hold Ctrl to snap to 15° steps.
 - Click and drag the end points to move it.
 
 ◆ Fit to screen (Alt+3)
@@ -219,13 +242,14 @@ Settings | Set the cell size and label size in settings. Color and width follow 
 Stamps a marker.
 - Shortcuts: press Alt+5 or the tool button, then keys 1–6 pick the shape shown on the panel buttons. You can click them too.
 - Use: click to stamp a circle with the chosen symbol. Click and drag to add a tail that points at the exact spot.
-- Fill: click the fill box in the marker section, then pick a color from the palette. Automatic picks black or white, whichever is easier to see.
 - Numbers: start at 1 and go up by one with each click. Change the next number in the right panel, or scroll over it.
 - To go back to 1, press the "1" button in the top row of the marker section.
 - The preview above shows the marker currently selected.
 
 ◆ Blur (Alt+6)
 Blurs the area you select.
+- The blur strength follows the line width: the thicker, the stronger (Shift+wheel). Select a single blur with the select tool to adjust its strength again; blurs are not changed when several objects are selected. At the thinnest widths large text may still be readable.
+- This applies to the chalkboard only. Settings "Chalkboard live blur" picks the method. "Snapshot" blurs the screen as it was when the blur was placed (fixed; strength follows the line width); "Low blur / High blur" use the Windows background blur and follow changes underneath, but their strength does not follow the line width and drawings behind the blur are blurred too. The default is "High blur". Applies when the chalkboard is opened again.
 - Hold Ctrl to make a solid box instead.
 - Hold Shift to draw from the center.
 ※ Blur gives only limited protection. Use the solid box when hiding anything sensitive.
@@ -242,7 +266,7 @@ A kind of favorites. Choosing color, width and tool again every time is tiring, 
 Double-click | Rename it. The default name is a number.
 Wheel click | Save the current color, width and tool to this button again.
 Right-click | Delete the button.
-F1, F2, F3, F4 | Select the presets from left to right.
+F1 – F9 | Select the presets from left to right.
 
 [System buttons]
 
@@ -251,13 +275,15 @@ Copy | Ctrl+C. Copies the canvas to the clipboard. A shutter sound can be turned
 Save | Ctrl+S. For a temporary drawing it asks for a file name. For a drawing opened from a file or already saved (the name is shown at the top left), it keeps saving to that file. PNG, JPG and escs are available.
 Save as | Alt+S. Hidden for temporary drawings; appears once a file is opened or saved. Saves under a new name.
 Settings | F10. Opens the settings window.
-Maximize | F11. Hides the panels, also on the chalkboard. The Restore button can be hidden in settings; then press F11 to return.
+Maximize | F11. Hides the panels, also on the chalkboard. In Settings, Display tab, Chalkboard group, set 'Restore button' to Hide / Icon / Show (default). Hide: press F11 to return.
 
 
 5. Right panel
 
-Color | Press Ctrl+D or Ctrl+F, then the number of the color. Custom colors have no shortcut; use presets.
-Line width | Shift+scroll wheel. Applies to lines, shape outlines, text size, marker size and more.
+Color | Press Ctrl+D or Ctrl+F, then the number of the color. Custom colors have no shortcut; use presets. In the custom color window, the Alpha slider (0-255) sets the opacity, and right-clicking a saved custom color deletes it after a confirmation.
+Current color | Color of lines, shapes and text, and of a marker's text and outline. Click the box or press Ctrl+R to select it (blue border), then pick from the palette above. You can also pick any color on screen with the eyedropper.
+Fill color | Inside color of markers and filled shapes. Click the box or press Ctrl+R to select it, then pick from the palette above or with the eyedropper. Right-click returns to automatic, which picks black or white, whichever is easier to see. The border blinks while the fill color is selected. It is easy to forget to switch back and then get unexpected results, so the blinking reminds you to return to the current color after choosing the fill color.
+Line width | Shift+scroll wheel. Applies to lines, shape outlines, text size, marker size and more. The reset icon at the right end of the width slider (Shift+wheel click) sets the default width, which you can change in Settings, General.
 Marker | See the marker tool
 Grid style | See the grid tool
 
@@ -268,6 +294,7 @@ Layers keep drawings apart so that one does not interfere with another.
 - Drag ≡ to change the order.
 - Press x on a layer to delete it.
 - Drawings on higher layers appear above lower ones.
+- You can move what you picked with the Select tool by using the select-layer shortcuts. You can also move it by wheel-clicking a layer in the right panel after picking it.
 
 Add layer | Ctrl+'+'  or  Ctrl+J
 Select layer | Ctrl+T, Ctrl+G  or  Alt+], Alt+[
@@ -279,11 +306,25 @@ Hide layer | Ctrl+'-'  or  Ctrl+H
 
 Most settings are explained above, so only the rest is covered here.
 
+◆ Using the settings window
+Pick General, Display, Capture, Shortcuts, System or About on the left. Changes apply and are saved at once; there is no Save button.
+- Point at an item name with a dotted underline to see its explanation.
+- Type into 'Search settings' at the top left to find an item and jump to it.
+- 'Reset this tab' at the top right restores only the current tab, after asking.
+- Closing the last editor window also closes the settings and manual windows.
+
+◆ Color and width for new editors
+Choose in Settings, General which color and width a new editor window starts with.
+- Fixed (initial setting): white in the dark theme, black in the light theme, 7px
+- Preset 1 (F1): the color and width of preset 1 (Fixed if there are no presets)
+- Custom: the color picked in the color box and 'Custom width'
+- Last used: the color and width you used last
+
 ◆ Toolbar labels
 Show names or shortcuts on the buttons. Once you know the buttons, shortcuts are convenient.
 
 ◆ Whiteboard
-Chooses the background color of the whiteboard from the capture menu.
+Chooses the background color of the whiteboard from the capture menu: theme, black, white, chalkboard green (#1A3930) or custom. You can also turn on the dot pattern. With "Use for pasted images too" on (off by default), the empty area around a clipboard image uses the same color.
 
 ◆ Laser
 Registering a preset every time just for a quick briefing is a nuisance, so a fixed red, fixed width laser is provided.
@@ -302,7 +343,7 @@ Shows each default next to its setting, so you can experiment and go back.
 Adds an outline to the floating image so it stands out from the background.
 
 ◆ Ask before closing
-On by default; turn it off in Settings, System & capture. It asks before closing a window with changes made since it was opened or saved.
+On by default; turn it off in Settings, System tab. It asks before closing a window with changes made since it was opened or saved.
 - No question if you copied the whole view with Ctrl+C or the Copy button within 10 seconds and nothing changed after that.
 - Copying only a selection does not count.
 - In the question window, F1 closes and Esc cancels.
@@ -314,7 +355,7 @@ The default is 95: little visible difference, much smaller files. 100 makes file
 Right-click a shortcut box to reset it to the default.
 
 ◆ About tab
-Shows the maker, the camera shutter sound and the free icon licenses.
+Shows the maker, the camera shutter and quick edit start sounds and the free icon licenses.
 
 
 7. Other shortcuts
@@ -324,7 +365,9 @@ Shortcuts not shown on a button or explained above.
 Ctrl+W | Close window
 
 
-8. Floating image window (Win+Alt+V)
+8. Extra features
+
+[Floating image window (Win+Alt+V)]
 
 Shows the image on the clipboard at its own size in a window with no panels.
 - Keep a capture on screen while you copy information from it.
@@ -336,3 +379,13 @@ Right-click | Close
 Mouse wheel | Zoom
 Wheel drag | Pan the zoomed image
 Drag the edge | Resize the window
+
+[Quick edit (Alt+`)]
+
+A fast editing mode for experienced users. It cuts the clicks and shortcut presses between editing and pasting to a minimum. It is handy to save the tools you need as presets beforehand.
+Press Alt+` anywhere to capture the monitor where the cursor is and open it right away in a full screen (F11) editor with all panels hidden. After sketching, press Alt+` again: pick an area, and that part, sketch included, is copied to the clipboard and the window closes.
+- The shortcut can be changed in Settings, Shortcuts tab.
+- In Settings you can choose the chalkboard instead of 'Full screen capture'. The screen is not frozen: a transparent chalkboard opens maximized and you sketch while seeing what is behind. The second Alt+` works the same way.
+- A start sound plays when the captured screen or chalkboard opens. You can turn it off in Settings.
+- **It works in any sketch window too (chalkboard, whiteboard, pasted picture and so on): press Alt+` to pick an area, which is copied to the clipboard as shown on screen, and that window closes.**
+※※ The window closes without asking to save. Save work you want to keep first.

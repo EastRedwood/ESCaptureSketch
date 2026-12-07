@@ -26,8 +26,12 @@ public sealed class ScreenShot : IDisposable
     {
         var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
         var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
-        using (var g = Graphics.FromImage(bitmap))
+        try
+        {
+            using var g = Graphics.FromImage(bitmap);
             g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+        }
+        catch { bitmap.Dispose(); throw; }   // 잠금 화면 등에서는 찍기가 실패한다
         return new ScreenShot(bitmap, bounds);
     }
 

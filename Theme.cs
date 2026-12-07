@@ -15,17 +15,25 @@ public static class ThemeService
 {
     public static bool IsDark { get; private set; }
 
-    /// <summary>화이트보드 바탕: "Theme"(테마의 색을 따라감), "White", "Black"(#121212), "Custom"(사용자 지정 색).</summary>
+    /// <summary>화이트보드 바탕: "Theme"(테마의 색을 따라감), "White", "Black"(#121212), "Chalk"(칠판색 #1A3930), "Custom"(사용자 지정 색).</summary>
     public static string WhiteboardMode { get; private set; } = "Theme";
 
     /// <summary>사용자 지정 바탕색 (0xRRGGBB).</summary>
     public static int WhiteboardColor { get; private set; }
 
-    public static bool WhiteboardIsDark => WhiteboardMode == "Black" || (WhiteboardMode == "Theme" && IsDark);
+    /// <summary>화이트보드 바탕의 점 무늬.</summary>
+    public static bool WhiteboardDots { get; private set; }
 
-    public static void SetWhiteboardMode(string? mode, int customColor)
+    /// <summary>클립보드 이미지로 편집할 때의 빈 바탕에도 화이트보드 색을 쓴다.</summary>
+    public static bool WhiteboardForPaste { get; private set; }
+
+    public static bool WhiteboardIsDark => WhiteboardMode is "Black" or "Chalk" || (WhiteboardMode == "Theme" && IsDark);
+
+    public static void SetWhiteboardMode(string? mode, int customColor, bool dots, bool forPaste = false)
     {
-        WhiteboardMode = mode is "White" or "Black" or "Custom" ? mode : "Theme";
+        WhiteboardForPaste = forPaste;
+        WhiteboardDots = dots;
+        WhiteboardMode = mode is "White" or "Black" or "Chalk" or "Custom" ? mode : "Theme";
         WhiteboardColor = customColor & 0xFFFFFF;
         Changed?.Invoke();
     }
@@ -35,11 +43,6 @@ public static class ThemeService
     public static readonly SolidColorBrush Line = new(Color.FromRgb(0xC8, 0xC8, 0xC8));
     public static readonly SolidColorBrush SelBg = new(Color.FromRgb(0xCC, 0xE4, 0xF7));
     public static readonly SolidColorBrush Fg = new(Colors.Black);
-
-    /// <summary>다크 테마의 탭: 선택된 탭은 진한 회색, 선택되지 않은 탭은 검정 (크롬 다크 테마처럼).</summary>
-    public static readonly SolidColorBrush TabSelected = new(Color.FromRgb(0x28, 0x28, 0x28));
-    public static readonly SolidColorBrush TabIdle = new(Color.FromRgb(0x0F, 0x0F, 0x0F));
-    public static readonly SolidColorBrush TabHover = new(Color.FromRgb(0x1A, 0x1A, 0x1A));
 
     /// <summary>테마가 바뀐 뒤 (편집창이 다시 그리고 목록을 새로 만든다).</summary>
     public static event Action? Changed;

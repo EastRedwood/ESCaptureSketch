@@ -9,7 +9,7 @@ ESCaptureSketch
 알아 두실 것
 - 서명하지 않은 프로그램이라 Windows의 "PC 보호"(SmartScreen) 화면이 뜰 수 있습니다. 믿고 실행하려면 "추가 정보" > "실행"을 누릅니다.
 - 처음 실행하면 Windows 시작 시 자동 실행 여부를 묻습니다.
-- .escs 파일이 이 프로그램에 연결됩니다. 설정 > 시스템·캡쳐에서 끌 수 있습니다.
+- .escs 파일이 이 프로그램에 연결됩니다. 설정 > 시스템에서 끌 수 있습니다.
 - 설정과 로그는 %AppData%\ESCaptureSketch 에 저장됩니다.
 
 삭제
@@ -27,7 +27,7 @@ Install
 Good to know
 - The program is not code-signed, so Windows SmartScreen may warn you. To run it, choose "More info" > "Run anyway".
 - On first run it asks whether to start with Windows.
-- .escs files are associated with the program. You can turn this off in Settings > System & capture.
+- .escs files are associated with the program. You can turn this off in Settings > System.
 - Settings and logs are stored in %AppData%\ESCaptureSketch.
 
 Uninstall

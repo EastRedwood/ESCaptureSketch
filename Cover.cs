@@ -18,13 +18,15 @@ public static class CoverMode
 /// </summary>
 public static class Cover
 {
-    private const int Margin = 48;     // 흐림은 영역 바깥도 함께 읽는다 (σ 14 의 약 3배)
     private const int MaxSide = 8000;
+
+    /// <summary>복사·저장용 그리기 중이다 (화면 그리기와 구별: 실시간 블러 창은 화면에만 있고 내보내는 그림에는 직접 흐려 넣어야 한다).</summary>
+    [ThreadStatic] public static bool ForExport;
 
     /// <summary>영역을 바깥쪽 정수 좌표로 넓힌 것 (가장자리 픽셀이 반쯤 남지 않게).</summary>
     public static SKRectI PixelRect(Item item)
     {
-        var r = Item.Box(item.Pts[0], item.Pts[^1]);
+        var r = item.Angle == 0 ? Item.Box(item.Pts[0], item.Pts[^1]) : item.RotatedBounds();   // 돌린 가리개는 돌린 모양을 감싸는 사각형
         return new SKRectI((int)MathF.Floor(r.Left), (int)MathF.Floor(r.Top), (int)MathF.Ceiling(r.Right), (int)MathF.Ceiling(r.Bottom));
     }
 
@@ -35,6 +37,7 @@ public static class Cover
     public static void Capture(Document doc, Item item)
     {
         if (item.Kind != ToolKind.Blur || !doc.Chalkboard || doc.CaptureBehind == null || doc.BackdropOrigin == null) return;
+        if (LiveBlur.Mode != 0 && item.Angle == 0) return;   // 실시간 블러: 찍어 둘 화면이 없다 (돌린 블러는 창으로 만들 수 없어 찍어 두는 방식)
         var now = doc.CaptureBehind();
         if (now == null) return;
         var o = doc.BackdropOrigin();
@@ -46,6 +49,8 @@ public static class Cover
     /// <summary>그리기 직전에 부른다: 칠판의 흐림이면 덮을 그림을 만든다. 밑이 그대로면 다시 만들지 않는다.</summary>
     public static void Prepare(Document doc, Item item)
     {
+        if (item.Kind == ToolKind.Blur) item.LiveBlur = !ForExport && doc.Chalkboard && item.Cover == CoverMode.Plain && LiveBlur.Mode != 0 && item.Angle == 0;
+        if (item.LiveBlur) { Reset(item); return; }
         if (item.Kind != ToolKind.Blur || item.Cover != CoverMode.Plain || item.Pts.Count < 2 || !doc.Chalkboard) return;
         if (item.Snapshot == null && (doc.Backdrop == null || doc.BackdropOrigin == null)) return;
 
@@ -53,6 +58,7 @@ public static class Cover
         int w = rect.Width, h = rect.Height;
         if (w < 1 || h < 1 || w > MaxSide || h > MaxSide) { Reset(item); return; }
 
+        var Margin = (int)MathF.Ceiling(Renderer.PlainSigma(item.Width) * 3) + 6;   // 흐림은 영역 바깥도 함께 읽는다 (σ 의 약 3배)
         using var work = new SKBitmap(new SKImageInfo(w + Margin * 2, h + Margin * 2, SKColorType.Bgra8888, SKAlphaType.Premul));
         using var canvas = new SKCanvas(work);
         canvas.Clear(SKColors.Transparent);
@@ -60,7 +66,7 @@ public static class Cover
         DrawBelow(canvas, doc, item, new SKRect(rect.Left - Margin, rect.Top - Margin, rect.Right + Margin, rect.Bottom + Margin));
         canvas.Flush();
 
-        var key = Hash(work.GetPixelSpan(), rect);   // 화소를 복사하지 않고 그 자리에서 센다 (다시 그릴 때마다 불린다)
+        var key = Hash(work.GetPixelSpan(), rect) ^ BitConverter.SingleToInt32Bits(item.Width) ^ ((long)BitConverter.SingleToInt32Bits(item.Angle) << 20);   // 굵기(흐림 세기)가 바뀌면 다시 만든다   // 화소를 복사하지 않고 그 자리에서 센다 (다시 그릴 때마다 불린다)
         if (item.CoverImage != null && item.CoverKey == key) return;
 
         Renderer.DrawPlainBlur(canvas, item);

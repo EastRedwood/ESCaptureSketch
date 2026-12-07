@@ -10,9 +10,20 @@ public static class Renderer
     /// <summary>물체 하나를 그린다. 화면 자르기에 걸친 물체는 보이는 범위 안만.</summary>
     public static void DrawItem(SKCanvas canvas, Item item, SKPaint paint)
     {
-        if (item.MaskRect() is not { } cut) { DrawWhole(canvas, item, paint); return; }
+        if (item.MaskRect() is not { } cut) { DrawRotated(canvas, item, paint); return; }
         canvas.Save();
-        canvas.ClipRect(cut);
+        canvas.ClipRect(cut);   // 잘린 범위는 화면 기준이라 돌리기 전에 자른다
+        DrawRotated(canvas, item, paint);
+        canvas.Restore();
+    }
+
+    /// <summary>돌린(Angle) 물체는 가운데를 축으로 캔버스를 돌려 그린다.</summary>
+    private static void DrawRotated(SKCanvas canvas, Item item, SKPaint paint)
+    {
+        if (item.Angle == 0 || !item.UsesAngle || item.Kind == ToolKind.Blur) { DrawWhole(canvas, item, paint); return; }   // 블러는 모양만 돌리고 아래 화면은 돌리지 않는다 (DrawCover)
+        var c = item.RotCenter();
+        canvas.Save();
+        canvas.RotateDegrees(item.Angle, c.X, c.Y);
         DrawWhole(canvas, item, paint);
         canvas.Restore();
     }
@@ -23,9 +34,9 @@ public static class Renderer
     /// </summary>
     internal static (bool Inside, bool Outside) InkSides(Item item, SKRect area)
     {
-        if (item.Kind is ToolKind.Blur or ToolKind.Image)
+        if (item.Kind == ToolKind.Blur || (item.Kind == ToolKind.Image && item.Angle == 0))   // 돌린 그림은 화소로 확인
         {
-            var box = item.Kind == ToolKind.Image ? item.PictureRect() : item.Pts.Count >= 2 ? Item.Box(item.Pts[0], item.Pts[^1]) : SKRect.Empty;
+            var box = item.Kind == ToolKind.Image ? item.PictureRect() : item.Pts.Count >= 2 ? item.Bounds() : SKRect.Empty;
             if (item.MaskRect() is { } m) box = box.IntersectsWith(m) ? SKRect.Intersect(box, m) : SKRect.Empty;
             var hit = !box.IsEmpty && box.IntersectsWith(area);
             return (hit, hit && !area.Contains(box));
@@ -81,7 +92,7 @@ public static class Renderer
                 paint.StrokeWidth = item.Width * 3;
                 paint.StrokeCap = SKStrokeCap.Square;
                 paint.StrokeJoin = SKStrokeJoin.Round;
-                paint.Color = item.Color.WithAlpha(HighlightAlpha);
+                paint.Color = item.Color.WithAlpha((byte)(HighlightAlpha * item.Color.Alpha / 255));
                 canvas.DrawPath(item.GetPath(), paint);
                 break;
 
@@ -91,7 +102,14 @@ public static class Renderer
                 paint.StrokeWidth = item.Width;
                 paint.StrokeCap = SKStrokeCap.Round;
                 paint.StrokeJoin = SKStrokeJoin.Round;
-                paint.Color = item.Color;
+                // 반투명 화살표는 몸통과 머리가 겹친 곳이 진해지지 않게, 불투명하게 그린 뒤 한 번에 비친다.
+                var faded = item.Color.Alpha < 255;
+                if (faded)
+                {
+                    using var layer = new SKPaint { Color = SKColors.Black.WithAlpha(item.Color.Alpha) };
+                    canvas.SaveLayer(layer);
+                }
+                paint.Color = item.Color.WithAlpha(255);
                 canvas.DrawPath(item.GetPath(), paint);
 
                 if (item.Pts.Count >= 2)
@@ -106,6 +124,7 @@ public static class Renderer
                         canvas.DrawPath(tri, paint);
                     }
                 }
+                if (faded) canvas.Restore();
                 break;
             }
 
@@ -130,6 +149,12 @@ public static class Renderer
                 break;
 
             default:
+                if (item.Filled && item.Kind is ToolKind.Rect or ToolKind.Ellipse)
+                {
+                    paint.Style = SKPaintStyle.Fill;
+                    paint.Color = item.Bg != 0 ? new SKColor(item.Bg) : AutoStampFill(item.Color);
+                    canvas.DrawPath(item.GetPath(), paint);
+                }
                 paint.Style = SKPaintStyle.Stroke;
                 paint.StrokeWidth = item.Width;
                 paint.StrokeCap = SKStrokeCap.Round;
@@ -140,7 +165,8 @@ public static class Renderer
         }
     }
 
-    private const float PlainSigma = 14f;
+    /// <summary>기본 블러의 세기(σ): 굵기의 두 배 (기본 굵기 7 → 14). 3(굵기 1)~60. 아주 얇으면 큰 글자는 읽힐 수 있다.</summary>
+    internal static float PlainSigma(float width) => Math.Clamp(width * 2f, 3f, 60f);
 
     /// <summary>블러 도구의 물체: 기본 블러 또는 단색 상자.</summary>
     private static void DrawCover(SKCanvas canvas, Item item, SKPaint paint)
@@ -154,36 +180,48 @@ public static class Renderer
             paint.IsAntialias = false;
             paint.Style = SKPaintStyle.Fill;
             paint.Color = item.Color.WithAlpha(255);
-            canvas.DrawRect(new SKRect(px.Left, px.Top, px.Right, px.Bottom), paint);
+            if (item.Angle != 0) { paint.IsAntialias = true; using var quad = item.RegionPath(); canvas.DrawPath(quad, paint); }
+            else canvas.DrawRect(new SKRect(px.Left, px.Top, px.Right, px.Bottom), paint);
             return;
         }
 
+        if (item.LiveBlur) return;   // 칠판 실시간 블러: 화면에서는 블러 창이 흐린다
         if (item.CoverImage == null) { DrawPlainBlur(canvas, item); return; }
         // 칠판: 미리 만들어 둔 흐린 그림으로 덮는다.
         canvas.Save();
-        canvas.ClipRect(Item.Box(item.Pts[0], item.Pts[^1]));
+        ClipCover(canvas, item);
         canvas.DrawImage(item.CoverImage, new SKRect(px.Left, px.Top, px.Right, px.Bottom), new SKSamplingOptions(SKFilterMode.Linear), null);
         canvas.Restore();
     }
 
     /// <summary>
     /// 기본 블러: 이 물체가 그려지는 순간 이미 그려져 있는 화면(바탕 이미지, 아래 층, 먼저 그린 물체)을 영역 안에서 흐리게 한다.
-    /// 세기는 고정이다. 보기에는 자연스럽지만 짧은 글자는 같은 방식으로 흐려 대조하면 맞힐 수 있으므로, 중요한 정보는 단색 상자로 덮는다.
+    /// 세기는 물체의 굵기를 따른다(PlainSigma). 보기에는 자연스럽지만 짧은 글자는 같은 방식으로 흐려 대조하면 맞힐 수 있으므로, 중요한 정보는 단색 상자로 덮는다.
     /// </summary>
     internal static void DrawPlainBlur(SKCanvas canvas, Item item)
     {
         if (item.Pts.Count < 2) return;
         var r = Item.Box(item.Pts[0], item.Pts[^1]);
         if (r.Width < 1 || r.Height < 1) return;
+        if (item.Angle != 0) r = item.RotatedBounds();
 
-        using var blur = SKImageFilter.CreateBlur(PlainSigma, PlainSigma, SKShaderTileMode.Clamp);
+        var sigma = PlainSigma(item.Width);
+        using var blur = SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp);
         // 겹을 덧그리지 않고 바꿔 넣는다(Src). 흐린 결과가 반투명해지는 곳에서 덧그리면 밑의 원본이 선명하게 비친다.
         using var replace = new SKPaint { BlendMode = SKBlendMode.Src };
         canvas.Save();
-        canvas.ClipRect(r);
+        ClipCover(canvas, item);
         canvas.SaveLayer(new SKCanvasSaveLayerRec { Bounds = r, Backdrop = blur, Paint = replace });
         canvas.Restore();   // 겹(layer)을 합친다
         canvas.Restore();   // 영역 자르기 해제
+    }
+
+    /// <summary>가리개의 모양(돌렸으면 돌린 네모)으로 자른다.</summary>
+    private static void ClipCover(SKCanvas canvas, Item item)
+    {
+        if (item.Angle == 0) { canvas.ClipRect(Item.Box(item.Pts[0], item.Pts[^1])); return; }
+        using var quad = item.RegionPath();
+        canvas.ClipPath(quad, SKClipOperation.Intersect, true);
     }
 
     private static void DrawText(SKCanvas canvas, Item item, SKPaint paint)
@@ -237,6 +275,8 @@ public static class Renderer
         paint.Color = item.Color;
         canvas.DrawPath(pin, paint);
 
+        canvas.Save();
+        if (item.Angle != 0) canvas.RotateDegrees(item.Angle, c.X, c.Y);   // 안의 번호·기호는 회전 손잡이로 돌린 만큼 함께 돈다
         switch (item.Stamp)
         {
             case >= 1:
@@ -287,15 +327,19 @@ public static class Renderer
                 break;
             }
         }
+        canvas.Restore();
     }
 
     /// <summary>캔버스 바탕색. 다크 테마의 화이트보드는 #121212.</summary>
     public static SKColor BackgroundColor(Document doc)
     {
         if (doc.Chalkboard) return SKColors.Transparent;
-        if (doc.Whiteboard && ThemeService.WhiteboardMode == "Custom")
+        var board = doc.Whiteboard || (doc.FromClipboard && ThemeService.WhiteboardForPaste);
+        if (board && ThemeService.WhiteboardMode == "Chalk")
+            return new SKColor(0x1A, 0x39, 0x30);
+        if (board && ThemeService.WhiteboardMode == "Custom")
             return new SKColor(0xFF000000u | (uint)ThemeService.WhiteboardColor);
-        if (doc.Whiteboard)
+        if (board)
             return ThemeService.WhiteboardIsDark ? new SKColor(0x12, 0x12, 0x12) : SKColors.White;
         return ThemeService.IsDark ? new SKColor(0x1E, 0x1E, 0x1E) : new SKColor(0xEE, 0xEE, 0xF0);
     }
@@ -307,6 +351,38 @@ public static class Renderer
         return c.Red * 0.299f + c.Green * 0.587f + c.Blue * 0.114f < 128;   // 사용자 지정 색도 밝기로 판단
     }
 
+    /// <summary>
+    /// 화이트보드의 네모 점 무늬 (화면·복사·저장·자르기 공통). 확대할수록 네모가 커져 확대 정도를 알 수 있다:
+    /// 1배에서 3px, 최대(64배)에서 10px. 간격은 1배 이하에서 그림을 그대로 따라가고(너무 좁으면 두 배씩),
+    /// 1배를 넘으면 화면에서 25~50px 를 유지하게 칸을 반씩 나눈다. 점은 그림 좌표에 고정이라 이동을 따라간다.
+    /// </summary>
+    public static void DrawDots(SKCanvas canvas, Document doc, SKRect view, float scale)
+    {
+        if (!doc.Whiteboard || doc.Chalkboard || !ThemeService.WhiteboardDots || !(scale > 0)) return;
+        var step = 25f;
+        while (step * scale < 14f) step *= 2;
+        while (step * scale > 50.01f) step /= 2;
+        var zoom = Math.Clamp(MathF.Log2(scale) / 6f, 0f, 1f);   // 1배 = 0, 64배 = 1
+        var side = scale >= 1f ? 3f + 7f * zoom : Math.Max(2f, 3f * MathF.Sqrt(scale));
+
+        var left = MathF.Floor(view.Left / step) * step;
+        var columns = view.Width / step + 2;
+        var rows = view.Height / step + 2;
+        if (!(columns * rows <= 600_000)) return;   // 터무니없이 넓은 범위는 그리지 않는다
+
+        using var paint = new SKPaint
+        {
+            Color = IsDarkBackground(doc) ? new SKColor(255, 255, 255, 9) : new SKColor(0, 0, 0, 14),
+            StrokeWidth = side / scale, StrokeCap = SKStrokeCap.Square, IsAntialias = false,
+        };
+        var row = new SKPoint[(int)columns];
+        for (var y = MathF.Floor(view.Top / step) * step; y <= view.Bottom + step; y += step)
+        {
+            for (var i = 0; i < row.Length; i++) row[i] = new SKPoint(left + i * step, y);
+            canvas.DrawPoints(SKPointMode.Points, row, paint);
+        }
+    }
+
     /// <summary>엑셀식 열 이름: 0→A, 25→Z, 26→AA …</summary>
     public static string ColumnName(int index)
     {
@@ -316,12 +392,6 @@ public static class Renderer
         return s;
     }
 
-    /// <summary>
-    /// 격자 그리기 (화면과 복사·저장이 같은 코드를 쓴다). 칸은 월드 50 단위로 고정이라 확대·축소해도 칸의 번호는 바뀌지 않는다
-    /// (칸이 너무 작아지면 줄이나 글자를 생략할 뿐 쪼개거나 합치지 않는다).
-    /// style: 0 격자만, 1 행·열 표시(왼쪽 1,2,3… / 아래쪽 A,B,C…), 2 칸마다 좌표(A1, B1 …)만 (바깥 행·열 띠 없음).
-    /// 칸 번호는 월드 원점(캡처 이미지의 왼쪽 위)에서 센다.
-    /// </summary>
     /// <summary>범위 격자의 띠 크기(월드 단위). 글자와 띠는 그림의 일부처럼 확대·축소를 함께 따른다.</summary>
     private static (float W, float H) RangeBand()
     {
@@ -331,8 +401,15 @@ public static class Renderer
 
     private const float MaxGridLines = 20_000;      // 한 방향의 칸 수
     private const float MaxCellLabels = 100_000;    // 칸 좌표 글자 수
+    private const float ExportMargin = 24;           // 그린 것 둘레의 여백 (복사·저장)
     private const float MaxExportSide = 32_000;     // 내보낸 그림의 한 변
 
+    /// <summary>
+    /// 격자 그리기 (화면과 복사·저장이 같은 코드를 쓴다). 칸 크기는 설정값(월드 단위)이라 확대·축소해도 칸의 번호는 바뀌지 않는다
+    /// (칸이 너무 작아지면 줄이나 글자를 생략할 뿐 쪼개거나 합치지 않는다).
+    /// style: 0 격자만, 1 행·열 표시(왼쪽 1,2,3… / 아래쪽 A,B,C…), 2 칸마다 좌표(A1, B1 …)만 (바깥 행·열 띠 없음).
+    /// 칸 번호는 월드 원점(캡처 이미지의 왼쪽 위)에서 센다.
+    /// </summary>
     public static void DrawGrid(SKCanvas c, SKRect view, float scale, int style, bool dark, uint color = 0, SKRect? limit = null, float lineWidth = 0)
     {
         var step = GridOptions.CellSize;
@@ -523,6 +600,13 @@ public static class Renderer
     /// <summary>고른 물체들만 투명 바탕에 층·그린 순서대로 그린다 (잘라내기). 바탕 이미지와 고르지 않은 물체는 담지 않는다.</summary>
     public static SKBitmap? ExportItems(Document doc, IReadOnlyCollection<Item> items)
     {
+        Cover.ForExport = true;
+        try { return ExportItemsCore(doc, items); }
+        finally { Cover.ForExport = false; }
+    }
+
+    private static SKBitmap? ExportItemsCore(Document doc, IReadOnlyCollection<Item> items)
+    {
         SKRect? bounds = null;
         foreach (var item in items)
         {
@@ -562,6 +646,13 @@ public static class Renderer
     /// <summary>보이는 화면 그대로 한 장으로 합친다 (복사·저장). 내용이 없으면 null.</summary>
     public static SKBitmap? Export(Document doc)
     {
+        Cover.ForExport = true;
+        try { return ExportCore(doc); }
+        finally { Cover.ForExport = false; }
+    }
+
+    private static SKBitmap? ExportCore(Document doc)
+    {
         SKRect? bounds = null;
         SKPoint bdOrigin = default;
         if (doc.Clip != null) bounds = doc.Clip;
@@ -583,7 +674,8 @@ public static class Renderer
                 if (item.Layer is { Visible: false }) continue;
                 var b = item.Bounds();
                 // 영역 상자는 여유를 두고 잡으므로, 그림이 바탕 밖으로 나가지 않으면 결과를 넓히지 않는다 (자른 크기 그대로 나가게).
-                if (image is { } bg && !bg.Contains(b) && !InkSides(item, bg).Outside) b = SKRect.Intersect(b, bg);
+                if (image is { } bg && (bg.Contains(b) || !InkSides(item, bg).Outside)) b = SKRect.Intersect(b, bg);
+                else b.Inflate(ExportMargin, ExportMargin);   // 그림이 결과의 가장자리를 정할 때는 딱 맞추지 않고 여백을 둔다
                 bounds = bounds == null ? b : SKRect.Union(bounds.Value, b);
             }
         }
@@ -624,6 +716,8 @@ public static class Renderer
         canvas.Translate(-left, -top);
         if (doc.Chalkboard && doc.Backdrop != null && doc.BackdropOrigin != null)
             canvas.DrawImage(doc.Backdrop, bdOrigin.X, bdOrigin.Y);
+
+        DrawDots(canvas, doc, new SKRect(left, top, left + w, top + h), scale);
 
         using var paint = new SKPaint();
         // 격자 층이 켜져 있으면 복사·저장에도 격자가 나간다 (층 순서대로).

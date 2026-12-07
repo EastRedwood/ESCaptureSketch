@@ -63,7 +63,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 | 구성 요소 | 저작권 | 출처 |
 |---|---|---|
-| SkiaSharp 3.119.1 (SkiaSharp.Views.WPF 포함) | Copyright (c) 2015-2016 Xamarin, Inc.; Copyright (c) 2017-2018 Microsoft Corporation | https://github.com/mono/SkiaSharp |
+| SkiaSharp 3.119.4 (SkiaSharp.Views.WPF 포함) | Copyright (c) 2015-2016 Xamarin, Inc.; Copyright (c) 2017-2018 Microsoft Corporation | https://github.com/mono/SkiaSharp |
 | Hardcodet.NotifyIcon.Wpf 2.0.1 | Copyright (c) Philipp Sumi, Robin Krom, Jan Karger | https://github.com/hardcodet/wpf-notifyicon |
 | OpenTK 4.3.0 | Copyright (c) 2006-2020 Stefanos Apostolopoulos | https://github.com/opentk/opentk |
 | OpenTK.GLWpfControl 4.2.3 | Copyright (c) 2022 Team OpenTK | https://github.com/opentk/GLWpfControl |
@@ -131,5 +131,11 @@ freely, subject to the following restrictions:
 - 출처: https://freesound.org/s/51360/
 - 라이선스: Creative Commons Attribution 4.0 (CC BY 4.0) — https://creativecommons.org/licenses/by/4.0/
 - 변경: 없음 (원본 파일 그대로)
+
+## 고속 편집 시작음 (Recording Start.mp3)
+- 사용: 고속 편집 창(캡쳐 화면 또는 칠판)을 열 때 나는 소리 (`assets/recording_start.wav`, 실행 파일에 포함)
+- 저작자 표시: Recording Start.mp3 by AbdrTar -- https://freesound.org/s/519985/ -- License: Creative Commons 0
+- 라이선스: Creative Commons 0 (CC0 1.0) — https://creativecommons.org/publicdomain/zero/1.0/
+- 변경: MP3 를 WAV(16비트 PCM)로 변환, 앞뒤에 짧은 무음 추가, 음량 조정
 
 > 위 저작권 표기는 각 프로젝트의 공개된 라이선스 문구를 따른 것입니다. 배포 전에 각 사이트의 최신 LICENSE 파일과 대조해 주십시오.

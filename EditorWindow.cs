@@ -37,7 +37,7 @@ internal sealed class PreviewView : SKElement
         var h = e.Info.Height;
 
         var (tool, color, width, stamp, bg) = Source();
-        if (tool == ToolKind.Blur) { DrawCoverPreview(canvas, w, h, color, scale); return; }
+        if (tool == ToolKind.Blur) { DrawCoverPreview(canvas, w, h, color, width * scale, scale); return; }
 
         // 왼쪽은 밝은 바탕, 오른쪽은 어두운 바탕. 선 색이 그 바탕과 비슷하면(흰색·검정 등) 바탕에 색을 조금 넣어 선이 보이게 한다.
         var lum = (color.Red * 299 + color.Green * 587 + color.Blue * 114) / 1000;
@@ -81,7 +81,7 @@ internal sealed class PreviewView : SKElement
     }
 
     /// <summary>가리기 도구의 미리보기: 글자가 적힌 바탕의 가운데를 지금 설정의 방식으로 가려 보여 준다.</summary>
-    private void DrawCoverPreview(SKCanvas canvas, int w, int h, SKColor color, float scale)
+    private void DrawCoverPreview(SKCanvas canvas, int w, int h, SKColor color, float width, float scale)
     {
         if (w < 8 || h < 8) return;
         using var sample = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
@@ -93,7 +93,7 @@ internal sealed class PreviewView : SKElement
             for (var i = 0; i < 3; i++) c.DrawText(L.T("가나다 ABC 010-1234"), w / 2f, h * (0.27f + i * 0.27f), SKTextAlign.Center, font, ink);
         }
         using var doc = new Document { Background = SKImage.FromBitmap(sample) };
-        var item = new Item { Kind = ToolKind.Blur, Cover = CoverMode.Plain, Color = color, Layer = doc.Layers[0] };
+        var item = new Item { Kind = ToolKind.Blur, Cover = CoverMode.Plain, Color = color, Width = width, Layer = doc.Layers[0] };
         item.Pts.Add(new SKPoint(w * 0.12f, h * 0.36f));
         item.Pts.Add(new SKPoint(w * 0.88f, h * 0.86f));
         doc.Items.Add(item);
@@ -119,7 +119,6 @@ public sealed class EditorWindow : Window
     private readonly CanvasView _canvas;
     private readonly PreviewView _preview = new() { Height = 70, Margin = new Thickness(0, 6, 0, 0) };
     private readonly Dictionary<ToolKind, ToggleButton> _toolButtons = new();
-    private readonly Dictionary<Border, SKColor> _swatches = new();
     private readonly TextBox _redoBox = new();
     private readonly Slider _widthSlider = new() { Minimum = 1, Maximum = 100, Value = 4, SmallChange = 1, LargeChange = 5 };
     private readonly TextBlock _widthLabel = new();
@@ -137,7 +136,6 @@ public sealed class EditorWindow : Window
     private readonly StackPanel _histPanel = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 14, 0) };
     private readonly WrapPanel _favPanel = new() { Margin = new Thickness(8, 0, 8, 4) };
     private readonly StackPanel _layerList = new();
-    private readonly TextBlock _stampLabel = new() { FontWeight = FontWeights.SemiBold };
     private readonly List<ToggleButton> _gridStyleButtons = new();   // 격자, 행열, 좌표
     private readonly Border _curColorBox = new();
     private readonly Border _bgColorBox = new();
@@ -147,16 +145,24 @@ public sealed class EditorWindow : Window
     private readonly List<UIElement> _chalkChrome = new();   // 칠판에서 숨기기로 가릴 메뉴 영역들
     private bool _chalkHidden;
     internal bool IsChalkboard => _chalk;
+    /// <summary>항상 위로 모니터를 덮는 창: 칠판, 전체 화면 상태인 고속 편집 캡쳐 창. 설정·설명서·범위 선택이 이 창에 가리지 않게 살핀다.</summary>
+    internal bool CoversScreen => _chalk || (QuickScreen != null && _fullPrevState != null);
+    /// <summary>메뉴를 숨긴 상태(F11)로 연다. 고속 편집에서 쓴다.</summary>
+    internal bool StartMenuHidden { get; init; }
+    /// <summary>고속 편집의 전체 화면 캡쳐 창이 덮을 모니터 (화면 픽셀). 칠판과 보통 편집창은 null.</summary>
+    private System.Drawing.Rectangle? QuickScreen { get; }
     private readonly bool _chalk;   // 칠판: 투명 전체 화면 낙서판
     private readonly System.Drawing.Rectangle _chalkBounds;
 
-    public EditorWindow(Document doc, AppSettings settings, string title, System.Drawing.Rectangle? chalkScreen = null)
+    public EditorWindow(Document doc, AppSettings settings, string title, System.Drawing.Rectangle? chalkScreen = null, System.Drawing.Rectangle? quickScreen = null)
     {
+        QuickScreen = quickScreen;
         _doc = doc;
         _chalk = doc.Chalkboard && chalkScreen != null;
         if (_chalk) _chalkBounds = chalkScreen!.Value;
         _settings = settings;
         if (_doc.GridStyle == 0) _doc.GridStyle = Math.Clamp(settings.GridStyle, 0, 2);
+        settings.ApplyStartPen(ThemeService.IsDark);   // 편집창을 열 때마다 정한 색·굵기로 시작한다
         _canvas = new CanvasView(doc)
         {
             Color = new SKColor(settings.PenColor),
@@ -188,6 +194,7 @@ public sealed class EditorWindow : Window
             _canvas.LockView = true;
             // 모니터 왼쪽 위 픽셀이 캔버스의 어느 월드 좌표인지: 캔버스 왼쪽 위의 화면 위치로 계산한다.
             _doc.CaptureBehind = CaptureBehindChalk;
+            _canvas.Painted += QueueBlurSync;
             _doc.BackdropOrigin = () =>
             {
                 var p = _canvas.PointToScreen(new System.Windows.Point(0, 0));
@@ -197,6 +204,7 @@ public sealed class EditorWindow : Window
                 _chalkBounds.Left, _chalkBounds.Top, _chalkBounds.Width, _chalkBounds.Height, User32.SWP_SHOWWINDOW);
             Loaded += (_, _) => (System.Windows.Application.Current as App)?.UpdateChalkHotkey();
             Loaded += (_, _) => CreatePassButton();
+            Loaded += (_, _) => { if (StartMenuHidden && !_chalkHidden) ToggleChalkMenu(); };
             // Alt+Tab 등으로 다른 프로그램을 고르면 그 창이 칠판 위로 올라온다. 칠판을 다시 고르면 항상 위로 돌아온다.
             Deactivated += (_, _) => Dispatcher.BeginInvoke(new Action(LowerChalk));
             Activated += (_, _) =>
@@ -214,7 +222,9 @@ public sealed class EditorWindow : Window
         else
         {
             FitWindowToDocument(doc);
-            RestoreWindowSize();
+            // 고속 편집 캡쳐 창은 저장해 둔 크기·최대화를 따르지 않는다 (최대화로 열리면 전체 화면이 되지 못한다).
+            if (QuickScreen == null) RestoreWindowSize();
+            else WindowStartupLocation = WindowStartupLocation.Manual;
         }
 
         _doc.HistoryChanged += UpdateHistoryUi;
@@ -259,6 +269,9 @@ public sealed class EditorWindow : Window
         {
             // 커서가 편집 상자 밖에 있을 때의 글자 키: 지금 글자를 확정하고, 이 키부터는 커서 위치의 새 글자가 된다.
             _canvas.UpdateArm();   // 그 사이에 선택이 달라졌으면 채워 둔 글자를 비운다
+            // 대기 중인 글자에서 커서를 옮기는 키: 다시 편집을 시작해 편집선이 보이게 한 뒤, 키는 입력칸이 그대로 처리한다.
+            if ((e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key) is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End && _canvas.BeginArmedEdit())
+                _canvas.UpdateCaret(_input.Text, CaretPos(), _input.SelectionStart, SelLen());
             if (_settings.TextNewAtCursor && IsTypingKey(e) && _canvas.CursorOutsideText())
             {
                 Keyboard.Focus(this);   // 조합 중인 한글이 있으면 이전 글자에 확정시킨다 (새 글자로 넘어오지 않게)
@@ -266,6 +279,10 @@ public sealed class EditorWindow : Window
                 _input.Focus();
                 return;                 // 키는 그대로 흘려 새 글자의 첫 입력이 된다
             }
+            // 글자를 지우는 중에 상자가 줄어 마우스 커서가 밖으로 나가면, 지운 뒤에 글자 왼쪽 아래로 옮긴다 (키는 그대로 입력칸이 처리한다).
+            if (_settings.TextCursorFollow && (e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key) is Key.Back or Key.Delete && _canvas.CursorInsideText())
+                Dispatcher.BeginInvoke(new Action(_canvas.PullCursorIntoText), System.Windows.Threading.DispatcherPriority.Background);
+
             if (e.Key == Key.Escape && _canvas.HasActiveText) { _canvas.CommitText(); e.Handled = true; }
             else if (e.Key == Key.Escape && _canvas.CancelGridPick()) e.Handled = true;
             else if (e.Key == Key.Escape && _canvas.CancelCrop()) e.Handled = true;
@@ -287,16 +304,37 @@ public sealed class EditorWindow : Window
         PreviewMouseDown += OnWindowMouseDown;
         StateChanged += (_, _) => { if (!_fullSwitching) Dispatcher.BeginInvoke(new Action(() => _canvas.FitToView()), System.Windows.Threading.DispatcherPriority.Loaded); };
         SourceInitialized += (_, _) => { if (!_chalk) System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(FullFrameHook); };
+        // 고속 편집의 전체 화면 캡쳐 창: 먼저 그 모니터로 옮기고, 전체 화면이 될 때까지 가려 두어 작은 창이 번쩍이지 않게 한다.
+        // 고속 편집 캡쳐 창도 전체 화면인 동안은 칠판처럼 항상 위에 둔다. 작업 표시줄 알림만으로는 위에 남을 수 있다.
+        Activated += (_, _) => { if (!_chalk && CoversScreen) Topmost = true; };
+        Deactivated += (_, _) => { if (!_chalk && CoversScreen) Dispatcher.BeginInvoke(new Action(LowerChalk)); };
+        SourceInitialized += (_, _) =>
+        {
+            if (QuickScreen is not { } mon) return;
+            var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            Cloak(h, true);
+            User32.SetWindowPos(h, IntPtr.Zero, mon.Left + mon.Width / 10, mon.Top + mon.Height / 10, mon.Width * 8 / 10, mon.Height * 8 / 10, 0x0004 | 0x0010);   // NOZORDER | NOACTIVATE
+        };
         Closing += ConfirmUnsaved;
         Closing += (_, _) => SaveWindowSize();   // 닫히기 전에 읽어야 최대화 여부가 맞다
         Loaded += (_, _) => _savedPrint = _doc.Fingerprint();   // 연 그대로면 잃을 것이 없다
         Closed += OnClosed;
-        SourceInitialized += (_, _) => ApplyDarkTitleBarIfNeeded();
         Loaded += (_, _) =>
         {
-            if (!_chalk) CenterImageOnScreen();
+            if (!_chalk && QuickScreen == null) CenterImageOnScreen();
             _canvas.FitToView();
             _input.Focus();
+            if (QuickScreen == null) return;
+            ToggleFullView();
+            _canvas.FitToView();   // 화면과 같은 크기의 그림이 1:1 로 꽉 찬다
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                Cloak(h, false);
+                if (h == IntPtr.Zero) return;
+                TaskbarFullscreen.Mark(h, true);   // 가려진 동안의 알림은 셸이 흘려 넘기므로 보인 뒤에 다시 알린다
+                BringBack();
+            }), System.Windows.Threading.DispatcherPriority.ContextIdle);
         };
 
         SelectTool(ToolKind.Pen);
@@ -304,6 +342,8 @@ public sealed class EditorWindow : Window
         SetWidth((float)settings.PenWidth, save: false);
         UpdateHistoryUi();
         RebuildFavorites();
+        // 다른 편집창에서 도구함을 더하거나 지웠으면, 이 창으로 돌아올 때 다시 만든다.
+        Activated += (_, _) => { if (!_favButtons.Select(f => f.Fav).SequenceEqual(_settings.Favorites)) RebuildFavorites(); };
         RebuildLayers();
         UpdateStampUi();
         RestoreSavedState();
@@ -338,9 +378,6 @@ public sealed class EditorWindow : Window
         UpdatePassButton();
         if (_chalk) SetRestoreButton(_chalkHidden);   // 숨긴 동안 설정을 바꿨으면 바로 따른다
     }
-
-    // 사용자가 Windows 앱 모드를 어둡게 해도 이 창은 밝은 UI 라서 제목 표시줄은 건드리지 않는다.
-    private static void ApplyDarkTitleBarIfNeeded() { }
 
     /// <summary>
     /// 처음 열릴 때 창 전체가 아니라 이미지를 그리는 영역(캔버스)의 중심이 모니터 작업 영역의 정중앙에 오도록 창을 옮긴다.
@@ -377,7 +414,7 @@ public sealed class EditorWindow : Window
 
     private void SaveWindowSize()
     {
-        if (_chalk) return;   // 전체 화면 크기를 일반 창 크기로 저장하지 않는다
+        if (_chalk || QuickScreen != null) return;   // 전체 화면 크기를 일반 창 크기로 저장하지 않는다
         // 최대화 중이면 복원될 때의 크기를 저장한다.
         var size = _fullPrevState != null ? _fullPrevBounds.Size : WindowState == WindowState.Normal ? new System.Windows.Size(ActualWidth, ActualHeight) : RestoreBounds.Size;   // F11 중이면 들어가기 전 크기
         if (size.Width < MinWidth || size.Height < MinHeight) return;
@@ -460,17 +497,18 @@ public sealed class EditorWindow : Window
             _toolButtons[kind] = b;
             left.Children.Add(b);
         }
-        AddTool(ToolKind.Select, L.T("선택"), "Select", L.T("범위를 끌어 지정하면 걸친 그림이 선택됩니다. 선택된 그림 안에서 휠 클릭 드래그로 한꺼번에 옮깁니다 (우클릭: 선택 해제 후 지우개)"));
-        AddTool(ToolKind.Pen, L.T("볼펜"), "Pen");
-        AddTool(ToolKind.Highlighter, L.T("형광펜"), "Highlighter");
-        AddTool(ToolKind.Line, L.T("선"), "Line");
-        AddTool(ToolKind.Rect, L.T("네모"), "Rect");
-        AddTool(ToolKind.Ellipse, L.T("동그라미"), "Ellipse");
+        AddTool(ToolKind.Select, L.T("선택"), "Select", L.T("범위 다중 선택. 이동=휠 드래그. 삭제=Del,\n단독선택=Ctrl, 추가선택=Shift,\n커서위치 선택대상 재편집 가능."));
+        var freeLine = L.T("Shift : 자유직선\nCtrl : 15도 각도");   // 볼펜·형광펜·레이저 공통
+        AddTool(ToolKind.Pen, L.T("볼펜"), "Pen", freeLine);
+        AddTool(ToolKind.Highlighter, L.T("형광펜"), "Highlighter", freeLine);
+        AddTool(ToolKind.Line, L.T("선"), "Line", L.T("Ctrl : 15도 각도"));
+        AddTool(ToolKind.Rect, L.T("네모"), "Rect", L.T("Shift : 커서 위치 중심 그리기\nCtrl : 안쪽을 바탕색으로 채우기"));
+        AddTool(ToolKind.Ellipse, L.T("동그라미"), "Ellipse", L.T("Shift : 커서 위치 중심 그리기\nCtrl : 안쪽을 바탕색으로 채우기"));
         AddTool(ToolKind.Crop, L.T("자르기"), "Crop", L.T("범위를 끌어 선택한 뒤 휠클릭으로 자릅니다. 우클릭 : 취소"));
         // 기본 툴팁 폭(320)이면 마지막 낱말만 다음 줄로 넘어가므로 설명이 한 줄에 들어가게 넓힌다.
         _toolButtons[ToolKind.Crop].ToolTip = new System.Windows.Controls.ToolTip { Content = _toolButtons[ToolKind.Crop].ToolTip, MaxWidth = 420 };
-        AddTool(ToolKind.Laser, L.T("레이저"), "Laser");
-        AddTool(ToolKind.Arrow, L.T("화살표"), "Arrow");
+        AddTool(ToolKind.Laser, L.T("레이저"), "Laser", freeLine);
+        AddTool(ToolKind.Arrow, L.T("화살표"), "Arrow", L.T("Ctrl : 15도 각도"));
 
 
         var undo = new Button { Content = IconOnly(PrevIcon), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false,
@@ -516,7 +554,7 @@ public sealed class EditorWindow : Window
         _doc.HistoryChanged += PrunePins;
         RebuildPins();
 
-        var fit = new Button { Content = BarLabeled(FitIcon, L.T("화면 맞춤"), "Fit"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false, ToolTip = L.F("화면 맞춤 ({0})", _settings.KeyFor("Fit")) };
+        var fit = new Button { Content = BarLabeled(FitIcon, L.T("화면 맞춤"), "Fit"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false, ToolTip = L.F("화면 맞춤 ({0})\n초기 확대 배율, 초기 화면 위치로 이동", _settings.KeyFor("Fit")) };
         fit.Click += (_, _) => { _canvas.FitToView(); _input.Focus(); };
         left.Children.Add(fit);
 
@@ -531,10 +569,9 @@ public sealed class EditorWindow : Window
         _toolButtons[ToolKind.Blur].ToolTip = new System.Windows.Controls.ToolTip { Content = blurTip, MaxWidth = 420 };
 
 
-        var open = new Button { Content = BarLabeled(OpenIcon, L.T("열기"), "Open"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(4, 0, 0, 0), Focusable = false,
+        var open = new Button { Content = BarLabeled(OpenIcon, L.T("열기"), "Open"), Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false,
             ToolTip = L.F("이미지나 .escs 열기 ({0})", _settings.KeyFor("Open")) };
         open.Click += (_, _) => OpenFile();
-        open.Padding = new Thickness(14, 4, 14, 4); open.Margin = new Thickness(0, 0, 4, 0);   // 복사 단추 바로 왼쪽에 붙인다
 
         // 줄 사이에 틈을 둔다 (숫자칸이 아래 핀 줄에 붙어 보이던 것 해소)
         foreach (var child in left.Children.OfType<FrameworkElement>())
@@ -543,7 +580,6 @@ public sealed class EditorWindow : Window
 
         var cfg = new Button { Content = BarLabeled(SettingsIcon, L.T("설정"), "Settings"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(4, 0, 0, 0), Focusable = false, ToolTip = L.F("설정 ({0})", _settings.KeyFor("Settings")) };
         cfg.Click += (_, _) => ((App)System.Windows.Application.Current).OpenSettings();
-        cfg.Margin = new Thickness(4, 0, 0, 0);
 
         var copy = new Button { Content = BarLabeled(CopyIcon, L.T("복사"), "Copy"), Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false,
             ToolTip = L.F("보이는 화면을 클립보드로 ({0}). 고른 것이나 편집 상태(점선 상자)인 그림이 있으면 키는 그것만 복사하고, 이 버튼은 늘 화면 전체입니다.", _settings.KeyFor("Copy")) };
@@ -593,7 +629,7 @@ public sealed class EditorWindow : Window
         if (_chalk) { cfg.VerticalAlignment = VerticalAlignment.Top; right.Children.Add(cfg); }
         right.Children.Add(cornerCol);
 
-        // 윙줄의 오른쪽 단추(열기~설정)가 잘리지 않도록 창의 최소 폭을 맞춘다 (새로 저장 단추·핀이 늘면 함께 커진다).
+        // 윗줄의 오른쪽 단추(열기~설정)가 잘리지 않도록 창의 최소 폭을 맞춘다 (새로 저장 단추·핀이 늘면 함께 커진다).
         if (!_chalk)
         {
             void FitMinWidth()
@@ -641,7 +677,6 @@ public sealed class EditorWindow : Window
                 Cursor = Cursors.Hand,
             };
             sw.MouseLeftButtonUp += (_, _) => ApplyPicked(c);
-            _swatches[sw] = c;
             _paletteCells.Add((sw, c));
             grid.Children.Add(sw);
         }
@@ -651,21 +686,33 @@ public sealed class EditorWindow : Window
         custom.Click += (_, _) => PickCustomColor();
         panel.Children.Add(custom);
 
-        // 현재색(여기) · 바탕색(마커 영역): 칸을 누르면 파란 테두리로 선택되고, 위의 색 목록에서 고르면 선택된 칸의 색이 바뀐다.
+        // 현재색 · 바탕색: 칸을 누르면 파란 테두리로 선택되고, 위의 색 목록에서 고르면 선택된 칸의 색이 바뀐다.
         var curRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         _curColorBox.Width = 38; _curColorBox.Height = 24; _curColorBox.CornerRadius = new CornerRadius(3); _curColorBox.Cursor = Cursors.Hand;
         _bgColorBox.Width = 38; _bgColorBox.Height = 24; _bgColorBox.CornerRadius = new CornerRadius(3); _bgColorBox.Cursor = Cursors.Hand;
         _bgColorText.Text = L.T("자동"); _bgColorText.FontSize = 11; _bgColorText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center; _bgColorText.VerticalAlignment = VerticalAlignment.Center;
         _bgColorBox.Child = _bgColorText;
         _curColorBox.ToolTip = L.T("현재색: 선·도형·글자 색, 마커의 글자·테두리 색. 누른 뒤 위 색 목록에서 고릅니다.");
-        _bgColorBox.ToolTip = L.T("바탕색: 마커 안쪽 색. 누른 뒤 위 색 목록에서 고릅니다. 우클릭 = 자동");
+        _bgColorBox.ToolTip = L.T("바탕색: 안쪽 색. 누른 뒤 위 색 목록에서 고릅니다. 우클릭 = 자동");
+        // 설명 끝에 지금 지정된 전환 키와 스포이드 안내를 붙인다 (키는 설정에서 바꿀 수 있어 뜰 때마다 읽는다).
+        foreach (var box in new[] { _curColorBox, _bgColorBox })
+        {
+            var tip = (string)box.ToolTip;
+            box.ToolTipOpening += (_, _) =>
+            {
+                var key = _settings.KeyFor("ColorTarget");
+                box.ToolTip = tip + "\n" + L.T("스포이드로 화면의 원하는 색을 고를 수 있습니다.") + (key.Length > 0 ? "\n" + L.F("{0} : 현재색·바탕색 선택 전환", key) : "");
+            };
+        }
         _curColorBox.MouseLeftButtonUp += (_, _) => SetTarget(0);
         _bgColorBox.MouseLeftButtonUp += (_, _) => SetTarget(1);
         _bgColorBox.MouseRightButtonUp += (_, _) => { SetTarget(1); SetBg(0); };
         curRow.Children.Add(new TextBlock { Text = L.T("현재색"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         curRow.Children.Add(_curColorBox);
-        var pipette = PipetteButton(L.T("스포이드: 화면의 원하는 지점을 클릭해 그 색을 현재색으로 (우클릭·Esc: 취소)"));
-        pipette.Margin = new Thickness(6, 0, 0, 0);
+        curRow.Children.Add(new TextBlock { Text = L.T("바탕색"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 6, 0) });
+        curRow.Children.Add(_bgColorBox);
+        var pipette = PipetteButton(L.T("스포이드: 화면의 원하는 지점을 클릭해 그 색을 선택한 칸(현재색·바탕색)에 (우클릭·Esc: 취소)"));
+        pipette.Margin = new Thickness(5, 0, 0, 0);
         pipette.Click += (_, _) => PickFromScreen();
         curRow.Children.Add(pipette);
         panel.Children.Add(curRow);
@@ -679,9 +726,23 @@ public sealed class EditorWindow : Window
         widthHead.ToolTip = L.T("굵기·크기 조절: Shift+휠 (캔버스 위)");
         panel.Children.Add(widthHead);
         panel.Children.Add(_widthLabel);
+        // 슬라이더의 오른쪽 끝에 "기본값으로" 단추를 둔다.
+        var widthReset = new System.Windows.Controls.Button { Content = MakeIcon(ResetWidthIcon, 16), Width = 30, Height = 26, MinHeight = 0, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), Focusable = false, VerticalAlignment = VerticalAlignment.Center, ToolTip = "" };
+        ((FrameworkElement)widthReset.Content).Margin = new Thickness(0);
+        widthReset.ToolTipOpening += (_, _) =>
+        {
+            var key = _settings.KeyFor("WidthReset");
+            widthReset.ToolTip = L.F("굵기를 기본값({0}px)으로", _settings.DefaultWidth) + (key.Length > 0 ? $" ({key})" : "");
+        };
+        widthReset.Click += (_, _) => { ResetWidth(); _input.Focus(); };
         _widthSlider.ValueChanged += (_, e) => { if (!_updating) { SetWidth((float)Math.Round(e.NewValue)); _canvas.RestyleGrid(width: _canvas.StrokeWidth); } };
         _widthSlider.Focusable = false;
-        panel.Children.Add(_widthSlider);
+        _widthSlider.VerticalAlignment = VerticalAlignment.Center;
+        var widthRow = new DockPanel();
+        DockPanel.SetDock(widthReset, Dock.Right);
+        widthRow.Children.Add(widthReset);
+        widthRow.Children.Add(_widthSlider);
+        panel.Children.Add(widthRow);
 
         _preview.Source = () => (_canvas.Tool, _canvas.Color, _canvas.StrokeWidth, _canvas.StampValue, _canvas.BgColor);
         var previewFrame = new Border { BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Child = _preview, Margin = new Thickness(0, 4, 0, 0) };
@@ -694,17 +755,13 @@ public sealed class EditorWindow : Window
         foreach (var (text, value) in new[] { ("?", 0), ("!", -1), ("o", -2), ("x", -3), ("★", -4), ("1", 1) })
         {
             var v = value;
-            var b = new Button { Content = text, Width = 30, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0), Focusable = false, ToolTip = v >= 1 ? L.T("숫자 1부터") : L.T("이 모양 마커") };
+            var b = new Button { Content = text, Width = 30, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0), Focusable = false, ToolTip = v >= 1 ? L.T("숫자 1부터") : null };
             b.Click += (_, _) => { _canvas.StampValue = v; UpdateStampUi(); SelectTool(ToolKind.Stamp); _input.Focus(); };
             sym.Children.Add(b);
             _stampButtons.Add((b, text, v));
         }
         panel.Children.Add(sym);
-        // 바탕색은 마커 안쪽 색이라 마커 영역(숫자 칸 오른쪽)에 둔다.
-        var stampRow = (StackPanel)BuildStampNumberBox();
-        stampRow.Children.Add(new TextBlock { Text = L.T("바탕색"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 5, 0) });
-        stampRow.Children.Add(_bgColorBox);
-        panel.Children.Add(stampRow);
+        panel.Children.Add(BuildStampNumberBox());
 
         // 격자 모양: 다음에 만드는 격자에 적용되고, 만든 격자는 그 모양으로 고정된다 (격자 레이어는 위쪽 도구 줄의 격자 단추로 추가).
         panel.Children.Add(new TextBlock { Text = L.T("격자 모양"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) });
@@ -744,7 +801,7 @@ public sealed class EditorWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Foreground = ThemeService.SubFg,
             FontSize = 11.5,
-            Text = L.T("-기본 단축키 안내-\n휠 : 확대 / 축소\n휠 드래그 : 이동\nShift+휠 스크롤 : 선 굵기, 도형 크기\n우클릭 드래그 : 지우개\nShift+볼펜, 형광펜, 레이저 : 자유직선\nShift+Ctrl+볼펜, 형광펜, 레이저 : 15도 각도\nShift+직선, 화살표 : 15도 각도\nShift+도형 : 커서 위치 중심 그리기\nCtrl+블러 : 단색 상자\n커서 위치에 키보드 입력 : 글자 입력"),
+            Text = L.T("-기본 단축키 안내-\n휠 : 확대 / 축소\n휠 드래그 : 이동\nShift+휠 스크롤 : 선 굵기, 도형 크기\n우클릭 드래그 : 지우개\n커서 위치에 키보드 입력 : 글자 입력\n추가 기능 : 각 도구 툴팁 안내"),
         });
         var manual = new Button { Content = L.T("자세한 설명서"), Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(6, 3, 6, 3), Focusable = false };
         manual.Click += (_, _) => ManualWindow.ShowSingle();
@@ -803,11 +860,20 @@ public sealed class EditorWindow : Window
         if (_chalk)
         {
             var p = full.TranslatePoint(new System.Windows.Point(0, 0), host);
-            _showBtn.Margin = new Thickness(0, p.Y, Math.Max(0, host.ActualWidth - p.X - full.ActualWidth), 0);
+            _showBtn.Margin = new Thickness(0, p.Y, RestoreMode == 1 ? 0 : Math.Max(0, host.ActualWidth - p.X - full.ActualWidth), 0);   // 아이콘: 화면 오른쪽 끝에 붙인다
         }
         else _showBtn.Margin = new Thickness(0);
-        _showBtn.Width = full.ActualWidth;
+        _showBtn.Width = RestoreMode == 1 ? double.NaN : full.ActualWidth;   // 아이콘: 그림 크기만큼
         _showBtn.Height = full.ActualHeight;
+    }
+
+    private int RestoreMode => _settings.RestoreButtonMode;   // 0 숨기기, 1 아이콘, 2 표시
+    private int PassMode => _settings.ChalkPassButtonMode;
+
+    /// <summary>BarLabeled 단추의 글자(맨 끝 TextBlock)를 보이거나 숨긴다. 아이콘만 보일 때 숨긴다.</summary>
+    private static void SetLabelShown(object? content, bool shown)
+    {
+        if (content is StackPanel { Children.Count: > 0 } p && p.Children[^1] is TextBlock t) t.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal System.Windows.Point DebugOrigin() => _canvas.DebugWorldOriginOnScreen();
@@ -819,18 +885,35 @@ public sealed class EditorWindow : Window
     /// <summary>격자 레이어 추가. 기준점은 불러온 이미지가 있으면 이미지 왼쪽 위(0,0), 없으면 지금 보고 있는 캔버스 화면의 왼쪽 위.</summary>
     private void AddGridHere() => _doc.AddGridLayer(_doc.Background == null ? _canvas.ViewTopLeftWorld() : default, color: (uint)_canvas.Color, lineWidth: _canvas.StrokeWidth);   // 범위 없는 격자 (개발용)
 
-    /// <summary>격자 단추: 범위 지정 도구가 나오고, 범위를 끌어 놓으면 그 범위 안에만 격자 층을 만든다.</summary>
+    // ---- 칠판의 실시간 블러(시험): 기본 블러 물체마다 시스템 블러 창을 그 영역 위에 놓는다 ----
+    private LiveBlurHost? _liveBlur;
+    private bool _blurSyncQueued;
 
-    /// <summary>칠판 클릭 통과 단축키(기본 Ctrl+Shift+B): 그림은 남기고 마우스가 아래 프로그램으로 가게 하기를 켜고 끈다. 끌 때는 칠판을 앞으로 올려 바로 그릴 수 있게 한다.</summary>
+    private void QueueBlurSync()
+    {
+        if (_blurSyncQueued || (LiveBlur.Mode == 0 && _liveBlur == null)) return;
+        _blurSyncQueued = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _blurSyncQueued = false;
+            if (!IsLoaded) return;
+            if (LiveBlur.Mode == 0) { _liveBlur?.Sync(Array.Empty<System.Drawing.Rectangle>(), 0); return; }
+            _liveBlur ??= new LiveBlurHost(this);
+            _liveBlur.Sync(_canvas.LiveBlurRects(), LiveBlur.Mode);
+        }), System.Windows.Threading.DispatcherPriority.Render);
+    }
+
     /// <summary>
     /// 칠판 뒤의 지금 화면을 찍는다. 투명(레이어드) 창은 캡처 제외 설정이 안 되므로, DWM 에서 잠깐 가리고(약 0.1초) 찍은 뒤 되돌린다.
     /// 가려도 창의 활성 상태와 입력은 그대로다. 열려 있는 다른 칠판도 함께 가린다.
     /// </summary>
     private SKImage? CaptureBehindChalk()
     {
-        var boards = System.Windows.Application.Current.Windows.OfType<EditorWindow>().Where(w => w.IsChalkboard)
-            .SelectMany(w => new[] { w, w._passWindow }).OfType<Window>()   // 창 제어 단추 창도 함께 가린다
+        var chalks = System.Windows.Application.Current.Windows.OfType<EditorWindow>().Where(w => w.IsChalkboard).ToList();
+        var boards = chalks
+            .SelectMany(w => new[] { w, w._passWindow, w._fullWindow }).OfType<Window>()   // 창 제어·최대화 단추 창도 함께 가린다
             .Select(w => new System.Windows.Interop.WindowInteropHelper(w).Handle).ToList();
+        foreach (var w in chalks) if (w._liveBlur != null) boards.AddRange(w._liveBlur.Handles);   // 실시간 블러 창도 가린다 (흐리지 않은 뒤 화면을 찍는다)
         void Cloak(bool on)
         {
             var value = on ? 1 : 0;
@@ -852,6 +935,87 @@ public sealed class EditorWindow : Window
         finally { Cloak(false); }
     }
 
+    // ---- 고속 편집 ----
+
+    private static void Cloak(IntPtr hwnd, bool on)
+    {
+        var value = on ? 1 : 0;
+        if (hwnd != IntPtr.Zero) Dwm.DwmSetWindowAttribute(hwnd, Dwm.DWMWA_CLOAK, ref value, sizeof(int));
+    }
+
+    /// <summary>대화 상자 등이 떠 있어 이 창이 입력을 받지 못하는 상태.</summary>
+    internal bool IsBlocked
+    {
+        get
+        {
+            var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            return h != IntPtr.Zero && !User32.IsWindowEnabled(h);
+        }
+    }
+
+    /// <summary>다른 창 뒤에 있어도 앞으로 올리고 바로 그리거나 쓸 수 있게 한다.</summary>
+    internal void BringBack()
+    {
+        if (CoversScreen) Topmost = true;   // 칠판·고속 편집 캡쳐 창만 항상 위. 보통 편집창은 앞으로 올리기만 한다
+        Activate();
+        var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (h != IntPtr.Zero) User32.SetForegroundWindow(h);
+        _input.Focus();
+    }
+
+    /// <summary>이 창이 앞에 있는 화면을 찍는다. 점선 상자 같은 표시와, 칠판이면 메뉴·복원·창 제어 단추를 잠깐 치운다.</summary>
+    internal async Task<ScreenShot> ShootForQuickCaptureAsync()
+    {
+        BringBack();
+        var menuShown = PrepareForShot();
+        try
+        {
+            // 바뀐 모습이 화면에 나온 뒤에 찍는다.
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            Dwm.DwmFlush();
+            await Task.Delay(80);
+            Dwm.DwmFlush();
+            return ScreenShot.CaptureVirtualScreen();
+        }
+        finally { RestoreAfterShot(menuShown); }
+    }
+
+    /// <summary>찍기 전 준비. 돌려주는 값은 메뉴가 보이던 상태였는지.</summary>
+    internal bool PrepareForShot()
+    {
+        _canvas.ClearMarks();
+        if (!_chalk)
+        {
+            if (_showBtn != null) _showBtn.Visibility = Visibility.Collapsed;   // F11 의 복원 단추가 찍히지 않게
+            UpdateLayout();
+            return false;
+        }
+        var menuShown = !_chalkHidden;
+        if (menuShown) ToggleChalkMenu();
+        if (_showBtn != null) _showBtn.Visibility = Visibility.Collapsed;
+        if (_passWindow != null) _passWindow.Visibility = Visibility.Hidden;
+        _fullWindow?.Hide();   // 클릭 통과 중의 최대화·복원 단추 창도 찍히지 않게 (되돌릴 때 SetRestoreButton 이 다시 보인다)
+        UpdateLayout();
+        return menuShown;
+    }
+
+    internal void RestoreAfterShot(bool menuShown)
+    {
+        if (!_chalk) { SetRestoreButton(_fullPrevState != null); return; }
+        if (menuShown) ToggleChalkMenu();
+        else SetRestoreButton(_chalkHidden);
+    }
+
+    private bool _closeWithoutAsking;
+
+    /// <summary>이미 복사해 간 뒤이므로 저장 확인 없이 닫는다.</summary>
+    internal void CloseWithoutAsking()
+    {
+        _closeWithoutAsking = true;
+        Close();
+    }
+
+    /// <summary>칠판 클릭 통과 단축키(기본 Ctrl+Shift+B): 그림은 남기고 마우스가 아래 프로그램으로 가게 하기를 켜고 끈다. 끌 때는 칠판을 앞으로 올려 바로 그릴 수 있게 한다.</summary>
     internal void ToggleChalkPass()
     {
         var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
@@ -951,7 +1115,92 @@ public sealed class EditorWindow : Window
         var want = on ? ex | WS_EX_TRANSPARENT : ex & ~WS_EX_TRANSPARENT;
         if (want != ex) User32.SetWindowLong(h, GWL_EXSTYLE, want);
         if (_passButton != null) _passButton.IsChecked = on;   // 켜져 있으면 고른 도구처럼 파란 바탕
+        _chalkPassing = on;
         UpdatePassLook();
+        SetRestoreButton(_chalkHidden);   // 통과 중에는 복원 단추를 딸린 창이 대신하므로 칠판의 것은 숨긴다 (이중으로 보이지 않게)
+    }
+
+    // ---- 클릭 통과 중에도 전체 화면(F11)·복원 단추는 눌러야 하므로, 창 제어 단추처럼 그 자리에 딸린 작은 창으로 한 벌 더 띄운다 ----
+    private Window? _fullWindow;
+    private Button? _fullClone;
+    private System.Windows.Size _fullSize;   // 칠판 최대화 단추의 크기 (메뉴를 숨긴 동안은 마지막 값)
+    private Border? _fullFace;   // 단추 뒤의 바탕: 메뉴가 보일 때는 아래 칠판 단추가 비치지 않게 불투명
+    private bool _chalkPassing;
+
+    private void UpdateFullClone()
+    {
+        if (!_chalk) return;
+        // 보이는 때: 통과 중이고, 메뉴가 보이거나(최대화 단추) 메뉴를 숨겼어도 복원 단추를 남기는 설정일 때
+        if (!_chalkPassing || _passAnchor is not { } a || (_chalkHidden && RestoreMode == 0)) { _fullWindow?.Hide(); return; }
+        if (_fullWindow == null)
+        {
+            _fullClone = new Button { Padding = new Thickness(10, 4, 10, 4), Focusable = false };
+            _fullClone.Click += (_, _) => ToggleMenuMode();
+            // 창은 단추보다 클 수 있으므로(Windows 의 최소 창 크기) 바탕을 단추 크기로 왼쪽 위에 붙인다. 남는 곳은 투명해서 클릭이 지나간다.
+            _fullFace = new Border { CornerRadius = new CornerRadius(4), Child = _fullClone, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+            var w = new Window
+            {
+                Owner = this, Title = L.T("최대화"), WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false, ShowActivated = false, Focusable = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = _chalkBounds.Left, Top = _chalkBounds.Top, SizeToContent = SizeToContent.WidthAndHeight, MinWidth = 0, MinHeight = 0,
+                FontFamily = FontFamily, FontSize = FontSize, Content = _fullFace,
+            };
+            w.SourceInitialized += (_, _) =>
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                User32.SetWindowLong(h, -20, User32.GetWindowLong(h, -20) | 0x08000000 | 0x80);   // 활성화되지 않고 Alt+Tab 목록에 안 나오게
+            };
+            _fullWindow = w;
+        }
+        _fullFace!.Background = _chalkHidden ? PassClearBg : ThemeService.WinBg;   // 메뉴를 숨긴 동안은 복원 단추처럼 뒤가 비친다
+        // 안의 그림은 상태가 바뀔 때만 새로 만든다 (매번 만들면 도구 줄 글자 목록에 쌓인다)
+        if (_fullCloneState != _chalkHidden || _fullClone!.Content == null)
+        {
+            _fullClone!.Content = _chalkHidden ? BarLabeled(RestoreIcon, L.T("복원"), "HideMenu") : BarLabeled(FullIcon, L.T("최대화"), "HideMenu");
+            _fullCloneState = _chalkHidden;
+        }
+        _fullClone.ToolTip = _chalkHidden ? _showBtn?.ToolTip : _fullBtn?.ToolTip;
+        // 숨긴 동안 복원 단추를 아이콘으로 두면 칠판의 복원 단추(오른쪽 끝, 그림 크기)를 그대로 따른다.
+        var iconRestore = _chalkHidden && RestoreMode == 1 && _showBtn is { IsLoaded: true };
+        var size = _fullSize;
+        if (iconRestore)
+        {
+            _showBtn!.UpdateLayout();
+            a = new Rect(_showBtn.PointToScreen(new System.Windows.Point(0, 0)), _showBtn.PointToScreen(new System.Windows.Point(_showBtn.ActualWidth, _showBtn.ActualHeight)));
+            size = new System.Windows.Size(_showBtn.ActualWidth, _showBtn.ActualHeight);
+        }
+        SetLabelShown(_fullClone.Content, !iconRestore);
+        _fullClone.Width = size.Width;   // 칠판의 최대화·복원 단추와 같은 크기 (DIP)
+        _fullClone.Height = size.Height;
+        if (!_fullWindow.IsVisible) _fullWindow.Show();
+        var hw = new System.Windows.Interop.WindowInteropHelper(_fullWindow).Handle;
+        // 창은 정수 픽셀에만 놓이므로, 칠판 단추의 소수 픽셀 어긋남은 바탕의 여백으로 그대로 옮긴다 (글자가 반 픽셀이라도 달라 보이지 않게).
+        var ix = Math.Floor(a.Left); var iy = Math.Floor(a.Top);
+        var dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        _fullFace!.Margin = new Thickness((a.Left - ix) / dpiScale, (a.Top - iy) / dpiScale, 0, 0);
+        if (hw != IntPtr.Zero) User32.SetWindowPos(hw, IntPtr.Zero, (int)ix, (int)iy, 0, 0, 0x0001 | 0x0004 | 0x0010);   // NOSIZE | NOZORDER | NOACTIVATE
+        _fullWindow.UpdateLayout();
+        AlignCloneText(dpiScale);
+    }
+
+    private bool _fullCloneState;
+
+    /// <summary>딸린 창 단추의 글자가 칠판 단추의 글자와 같은 화면 위치에 오도록, 글자만 남은 차이만큼 옮긴다 (그림·단추는 이미 맞다).</summary>
+    private void AlignCloneText(double dpiScale)
+    {
+        // 메뉴를 숨긴 동안은 복원 단추(통과 중에는 Hidden: 자리는 있다), 아니면 최대화 단추와 비교한다.
+        Button? real = _chalkHidden ? (_showBtn is { Visibility: not Visibility.Collapsed } ? _showBtn : null) : (_fullBtn is { IsVisible: true } ? _fullBtn : null);
+        if (real == null || _fullClone == null) return;
+        if (real.Content is not StackPanel rp || _fullClone.Content is not StackPanel cp) return;
+        if (rp.Children[^1] is not TextBlock rt || cp.Children[^1] is not TextBlock ct || !ct.IsVisible) return;
+        real.UpdateLayout();
+        ct.RenderTransform = Transform.Identity;
+        _fullWindow!.UpdateLayout();
+        var r = rt.PointToScreen(new System.Windows.Point(0, 0));
+        var c = ct.PointToScreen(new System.Windows.Point(0, 0));
+        double dx = r.X - c.X, dy = r.Y - c.Y;
+        if ((Math.Abs(dx) > 0.01 || Math.Abs(dy) > 0.01) && Math.Abs(dx) < 4 && Math.Abs(dy) < 4)
+            ct.RenderTransform = new TranslateTransform(dx / dpiScale, dy / dpiScale);
     }
 
     // ---- 칠판의 창 제어 단추: 클릭 통과 중에도 눌러야 하므로 칠판에 딸린 작은 창으로 띄워 전체 화면(F11) 단추 바로 왼쪽에 겹쳐 놓는다 ----
@@ -1012,8 +1261,10 @@ public sealed class EditorWindow : Window
         var area = new Rect(full.PointToScreen(new System.Windows.Point(0, 0)), full.PointToScreen(new System.Windows.Point(full.ActualWidth, full.ActualHeight)));
         if (area == _passAnchor && _passButton.Height == full.ActualHeight) return;
         _passAnchor = area;
+        _fullSize = new System.Windows.Size(full.ActualWidth, full.ActualHeight);
         _passButton.Height = full.ActualHeight;
         PlacePassButton();
+        UpdateFullClone();
     }
 
     private void PlacePassButton()
@@ -1022,7 +1273,21 @@ public sealed class EditorWindow : Window
         var h = new System.Windows.Interop.WindowInteropHelper(_passWindow).Handle;
         if (h == IntPtr.Zero || !User32.GetWindowRect(h, out var rc)) return;
         // 평소에는 F11 단추 왼쪽. 메뉴를 숨겼고 복원 단추도 보이지 않으면 그 빈 자리까지 오른쪽 끝에 붙인다.
-        var right = _chalkHidden && _settings.HideRestoreButton ? anchor.Right : anchor.Left - PassGap * VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var gap = PassGap * VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var right = anchor.Left - gap;
+        if (_chalkHidden)
+        {
+            if (RestoreMode == 0)   // 복원 단추가 없으면 그 자리까지: 아이콘은 화면 오른쪽 끝, 표시는 F11 단추의 오른쪽 끝
+            {
+                var me = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                right = PassMode == 1 && me != IntPtr.Zero && User32.GetWindowRect(me, out var wr) ? wr.ToRectangle().Right : anchor.Right;
+            }
+            else if (RestoreMode == 1 && _showBtn is { IsLoaded: true } sb)   // 아이콘 복원 단추의 왼쪽
+            {
+                sb.UpdateLayout();
+                right = sb.PointToScreen(new System.Windows.Point(0, 0)).X - gap;
+            }
+        }
         // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
         User32.SetWindowPos(h, IntPtr.Zero, (int)Math.Round(right) - rc.ToRectangle().Width, (int)Math.Round(anchor.Top), 0, 0, 0x0001 | 0x0004 | 0x0010);
     }
@@ -1045,10 +1310,13 @@ public sealed class EditorWindow : Window
     private void ToggleMenuMode() { if (_chalk) ToggleChalkMenu(); else ToggleFullView(); }
     private void SetRestoreButton(bool hidden)
     {
-        if (_showBtn != null) _showBtn.Visibility = hidden && !_settings.HideRestoreButton ? Visibility.Visible : Visibility.Collapsed;
-        if (_passWindow != null) _passWindow.Visibility = hidden && !_settings.ChalkPassButtonWhenHidden ? Visibility.Hidden : Visibility.Visible;
+        if (_showBtn != null) SetLabelShown(_showBtn.Content, !(hidden && RestoreMode == 1));
+        if (_passButton != null) SetLabelShown(_passButton.Content, !(hidden && PassMode == 1));
+        if (_showBtn != null) _showBtn.Visibility = hidden && RestoreMode != 0 ? (_chalkPassing ? Visibility.Hidden : Visibility.Visible) : Visibility.Collapsed;   // 통과 중에는 딸린 창이 대신 보이므로 칠판의 것은 숨기되(Hidden) 자리는 남겨 글자 위치를 잴 수 있게 한다
+        if (_passWindow != null) _passWindow.Visibility = hidden && PassMode == 0 ? Visibility.Hidden : Visibility.Visible;
         UpdatePassLook();
         PlacePassButton();
+        UpdateFullClone();
     }
     private Border? _frame;   // 캔버스를 둘러싼 테두리 (전체 화면에서는 여백·선을 없앤다)
     private WindowState? _fullPrevState;   // F11 로 들어가기 전의 창 상태. null 이면 F11 모드가 아님
@@ -1118,6 +1386,7 @@ public sealed class EditorWindow : Window
         foreach (var e in _viewChrome) e.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (_frame != null) { _frame.Margin = on ? new Thickness(0) : new Thickness(8, 0, 8, 0); _frame.BorderThickness = on ? new Thickness(0) : new Thickness(1); }
         _canvas.FillView = on;   // 화면 맞춤(Alt+3)이 100% 를 넘어 화면에 가득 차게 확대한다
+        if (QuickScreen != null) Topmost = on;
         SetRestoreButton(on);
 
         UpdateLayout();
@@ -1126,9 +1395,9 @@ public sealed class EditorWindow : Window
         _fullSwitching = false;
     }
 
-    /// <summary>칠판: 숨기기 단추만 남기고 도구 줄·패널·상태 줄을 숨기거나 다시 보인다.</summary>
     internal void DebugToggleChalkMenu() => ToggleChalkMenu();
 
+    /// <summary>칠판: 숨기기 단추만 남기고 도구 줄·패널·상태 줄을 숨기거나 다시 보인다.</summary>
     private void ToggleChalkMenu()
     {
         // 메뉴를 숨기면 캔버스의 왼쪽 위가 화면에서 움직이므로, 그만큼 보정해 낙서가 화면 위 같은 자리에 있게 한다.
@@ -1140,6 +1409,7 @@ public sealed class EditorWindow : Window
         UpdateLayout();
         var after = _canvas.PointToScreen(new System.Windows.Point(0, 0));
         _canvas.ShiftView((float)(before.X - after.X), (float)(before.Y - after.Y));
+        if (_chalkHidden) { PlacePassButton(); UpdateFullClone(); }   // 아이콘 단추는 배치가 끝난 뒤의 자리를 따른다
     }
 
     // ---- 버튼 아이콘: 24x24 선 그림. 색은 버튼 글자색을 따라가서 테마가 바뀌어도 보인다 ----
@@ -1161,6 +1431,7 @@ public sealed class EditorWindow : Window
         [ToolKind.Laser] = "@M 13 8 l .95 -.95 M 13.95 16.95 13 16 M 22 12 h -9 M 4 12 H 2 M 4.05 16.95 5 16 M 5 8 l -.95 -.95 M 9 12 h .01 M 9 19 v -2 M 9 7 V 5",
     };
 
+    private const string ResetWidthIcon = "@M 3 12 a 9 9 0 1 0 9 -9 a 9.75 9.75 0 0 0 -6.74 2.74 L 3 8 M 3 3 v 5 h 5";   // 굵기 기본값으로 (Lucide rotate-ccw)
     private const string FullIcon = "@M 15 3 h 6 v 6 M 21 3 l -7 7 M 3 21 l 7 -7 M 9 21 H 3 v -6";      // 전체 화면 (Lucide maximize-2)
     private const string RestoreIcon = "@M 14 10 l 7 -7 M 20 10 h -6 V 4 M 3 21 l 7 -7 M 4 14 h 6 v 6";   // 복원 (Lucide minimize-2)
     private const string FitIcon = "@M 4 8 v -2 a 2 2 0 0 1 2 -2 h 2 M 4 16 v 2 a 2 2 0 0 0 2 2 h 2 M 16 4 h 2 a 2 2 0 0 1 2 2 v 2 M 16 20 h 2 a 2 2 0 0 0 2 -2 v -2";   // 화면 맞춤 (Tabler maximize)
@@ -1293,7 +1564,7 @@ public sealed class EditorWindow : Window
     {
         _canvas.Color = c;
         UpdateSwatchSelection();
-        _curColorBox.Background = new SolidColorBrush(Color.FromRgb(c.Red, c.Green, c.Blue));
+        _curColorBox.Background = new SolidColorBrush(Color.FromArgb(c.Alpha, c.Red, c.Green, c.Blue));
         _preview.InvalidateVisual();
         UpdateFavHighlight();
         if (!persist) return;
@@ -1316,13 +1587,33 @@ public sealed class EditorWindow : Window
         _curColorBox.BorderThickness = new Thickness(target == 0 ? 3 : 1);
         _bgColorBox.BorderBrush = target == 1 ? Brushes.DodgerBlue : Brushes.Gray;
         _bgColorBox.BorderThickness = new Thickness(target == 1 ? 3 : 1);
+        BlinkBgBorder(target == 1);
         UpdateSwatchSelection();
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _bgBlink;
+
+    /// <summary>
+    /// 색 목록이 바탕색을 바꾸는 동안에는 바탕색 칸의 파란 테두리를 깜빡여, 현재색을 고른다고 착각하지 않게 한다.
+    /// 두께는 그대로 두고 색만 바꿔 칸이 움직이지 않는다. 현재색으로 돌아가거나 창을 닫으면 멈춘다.
+    /// </summary>
+    private void BlinkBgBorder(bool on)
+    {
+        _bgBlink?.Stop();
+        if (!on) return;
+        if (_bgBlink == null)
+        {
+            _bgBlink = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+            _bgBlink.Tick += (_, _) => _bgColorBox.BorderBrush = _bgColorBox.BorderBrush == Brushes.DodgerBlue ? Brushes.Transparent : Brushes.DodgerBlue;
+            Closed += (_, _) => _bgBlink.Stop();
+        }
+        _bgBlink.Start();
     }
 
     private void UpdateSwatchSelection()
     {
         var cur = _target == 0 ? _canvas.Color : (_canvas.BgColor != 0 ? new SKColor(_canvas.BgColor) : SKColors.Transparent);
-        foreach (var (sw, color) in _swatches)
+        foreach (var (sw, color) in _paletteCells)
         {
             var on = color == cur;
             sw.BorderBrush = on ? Brushes.DodgerBlue : Brushes.Gray;
@@ -1342,7 +1633,7 @@ public sealed class EditorWindow : Window
         else
         {
             var k = new SKColor(c);
-            _bgColorBox.Background = new SolidColorBrush(Color.FromRgb(k.Red, k.Green, k.Blue));
+            _bgColorBox.Background = new SolidColorBrush(Color.FromArgb(k.Alpha, k.Red, k.Green, k.Blue));
             _bgColorText.Visibility = Visibility.Collapsed;
         }
         UpdateSwatchSelection();
@@ -1352,6 +1643,13 @@ public sealed class EditorWindow : Window
         _settings.BgColor = c;
         _settings.Save();
         _input.Focus();
+    }
+
+    /// <summary>선 굵기를 설정의 기본값으로 (패널의 슬라이더를 옮긴 것과 같다).</summary>
+    private void ResetWidth()
+    {
+        SetWidth(_settings.DefaultWidth);
+        _canvas.RestyleGrid(width: _canvas.StrokeWidth);
     }
 
     private void SetWidth(float w, bool save = true)
@@ -1370,16 +1668,15 @@ public sealed class EditorWindow : Window
         if (save) { _settings.PenWidth = w; _settings.SaveSoon(); }
     }
 
-    /// <summary>스포이드로 고른 색을 현재색에 적용한다 (편집 중인 글자·도형도 같이 바뀐다).</summary>
+    /// <summary>스포이드로 고른 색을 선택한 칸(현재색 또는 바탕색)에 적용한다. 현재색이면 편집 중인 글자·도형도 같이 바뀐다.</summary>
     private void PickFromScreen()
     {
         var color = ScreenEyedropper.Pick();
         Activate();
         if (color is { } c)
         {
-            _canvas.RecolorEditing(c);
-            SetColor(c);
-            Say(L.F("현재색을 #{0:X2}{1:X2}{2:X2} 로 바꿨습니다.", c.Red, c.Green, c.Blue));
+            ApplyPicked(c);
+            Say(L.F(_target == 0 ? "현재색을 #{0:X2}{1:X2}{2:X2} 로 바꿨습니다." : "바탕색을 #{0:X2}{1:X2}{2:X2} 로 바꿨습니다.", c.Red, c.Green, c.Blue));
         }
         _input.Focus();
     }
@@ -1387,7 +1684,7 @@ public sealed class EditorWindow : Window
     private void PickCustomColor()
     {
         var initial = _target == 1 && _canvas.BgColor != 0 ? new SKColor(_canvas.BgColor) : _canvas.Color;
-        var dlg = new ColorPickerWindow(new SKColor(initial.Red, initial.Green, initial.Blue), _settings.CustomColors) { Owner = this };
+        var dlg = new ColorPickerWindow(initial, _settings.CustomColors, withAlpha: true) { Owner = this };
         var ok = dlg.ShowDialog() == true;
 
         // 확인이든 취소든, 대화 상자에서 "사용자 지정 색에 추가"한 색은 저장해 다음에도 보이게 한다.
@@ -1395,7 +1692,7 @@ public sealed class EditorWindow : Window
         _settings.Save();
 
         if (!ok) return;
-        ApplyPicked(new SKColor(dlg.Result.Red, dlg.Result.Green, dlg.Result.Blue));
+        ApplyPicked(dlg.Result);
     }
 
     // ---- 핀: 기억해 둔 이전/다음 번호 (창마다 새로 시작, .escs 에는 함께 저장) ----
@@ -1621,12 +1918,13 @@ public sealed class EditorWindow : Window
         if (RunAction(name)) e.Handled = true;
     }
 
-    // 마우스 4/5(뒤로/앞으로) 버튼 단축키
+    // 마우스 4/5(뒤로/앞으로) 버튼 단축키. 휠 클릭은 보조 키(Shift 등)와 함께일 때만 단축키다 (그냥 휠 클릭은 이동에 쓴다).
     private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
     {
         HideColorKeys();
         HideNumberKeys();
-        var n = e.ChangedButton == MouseButton.XButton1 ? 4 : e.ChangedButton == MouseButton.XButton2 ? 5 : 0;
+        var n = e.ChangedButton == MouseButton.XButton1 ? 4 : e.ChangedButton == MouseButton.XButton2 ? 5
+            : e.ChangedButton == MouseButton.Middle && Keyboard.Modifiers != ModifierKeys.None ? 3 : 0;
         if (n == 0) return;
         if (_keymap.TryGetValue(new Gesture(Keyboard.Modifiers, Key.None, n), out var name) && RunAction(name))
             e.Handled = true;
@@ -1663,6 +1961,7 @@ public sealed class EditorWindow : Window
             case "Grid": PickGridTool(); break;
             case "WidthUp": _canvas.StepWidth(true); break;
             case "WidthDown": _canvas.StepWidth(false); break;
+            case "WidthReset": ResetWidth(); break;
             case "Open": OpenFile(); break;
             case "Fit": _canvas.FitToView(); break;
             case "Settings": ((App)System.Windows.Application.Current).OpenSettings(); break;
@@ -1675,11 +1974,13 @@ public sealed class EditorWindow : Window
                 else if (!CopySelected()) CopyImage();
                 break;
             case "Cut": return CutSelected();
+            case "DeleteSelection": return DeleteSelected();
             case "Save": SaveImage(); break;
             case "SaveAs": SaveImageAs(); break;
             case "Close": Close(); break;
             case "ColorKeys1": ShowColorKeys(0); break;
             case "ColorKeys2": ShowColorKeys(BlackCell); break;
+            case "ColorTarget": SetTarget(1 - _target); break;
             case "Pin": AddPin(); break;
             case "HideMenu": ToggleMenuMode(); break;
             case "BoardClose": if (!_chalk || _canvas.HasActiveText) return false; Close(); break;
@@ -1705,6 +2006,7 @@ public sealed class EditorWindow : Window
         if (!_chalk) return true;
         var now = CaptureBehindChalk();
         if (now == null) return false;
+        _doc.Backdrop?.Dispose();
         _doc.Backdrop = now;
         return true;
     }
@@ -1739,6 +2041,16 @@ public sealed class EditorWindow : Window
         var done = _canvas.CutSelection(PutItemsOnClipboard);
         if (done == null) return false;
         Say(done == true ? L.T("잘라냈습니다. 붙여넣기(Ctrl+V)로 다시 놓거나 이전(Ctrl+Z)으로 되돌립니다.") : L.T("클립보드가 사용 중이라 잘라내지 못했습니다."));
+        return true;
+    }
+
+    /// <summary>고른 것(또는 편집 상태인 물체)을 지우고 true. 글자를 쓰는 중이거나 대상이 없으면 false (키는 입력칸으로 간다).</summary>
+    private bool DeleteSelected()
+    {
+        if (_canvas.HasActiveText) return false;
+        var count = _canvas.DeleteSelection();
+        if (count == 0) return false;
+        Say(L.F("{0}개를 지웠습니다. 이전(Ctrl+Z)으로 되돌립니다.", count));
         return true;
     }
 
@@ -1801,7 +2113,7 @@ public sealed class EditorWindow : Window
     /// <summary>연 뒤(또는 저장한 뒤) 바뀐 것이 있고, 그 모습을 10초 안에 복사해 두지도 않았으면 닫기 전에 묻는다.</summary>
     private void ConfirmUnsaved(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (e.Cancel || SkipCloseQuestion || !_settings.ConfirmUnsavedClose) return;
+        if (e.Cancel || SkipCloseQuestion || _closeWithoutAsking || !_settings.ConfirmUnsavedClose) return;
         _canvas.CommitText();   // 입력 중인 글자도 잃으면 안 되는 내용이다
         if (!HasUnsavedWork()) return;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -2065,15 +2377,15 @@ public sealed class EditorWindow : Window
                 BorderThickness = new Thickness(2),
                 ToolTip = L.F("{0}{1} · {2:0}px{3}{4} — 좌클릭: 불러오기 / 휠 클릭: 현재 설정으로 저장 / 더블클릭: 이름 편집 / 우클릭: 삭제", (string.IsNullOrWhiteSpace(fav.Name) ? "" : fav.Name + " — "), fav.Tool, fav.Width, (fav.Stamp is { } n ? L.F(" · 마커 {0}", StampText(n)) : ""), (string.IsNullOrEmpty(_settings.KeyFor($"Fav{i + 1}")) ? "" : $" [{_settings.KeyFor($"Fav{i + 1}")}]")),
             };
-            b.Click += (_, _) => ApplyFavorite(_settings.Favorites[index]);
+            b.Click += (_, _) => { if (_settings.Favorites.Contains(fav)) ApplyFavorite(fav); else RebuildFavorites(); };
             // 더블클릭: 이름 편집창
             b.PreviewMouseLeftButtonDown += (_, e) =>
             {
-                if (e.ClickCount != 2 || index >= _settings.Favorites.Count) return;
+                if (e.ClickCount != 2 || !_settings.Favorites.Contains(fav)) return;
                 e.Handled = true;
-                var name = PromptName(L.F("도구함 {0} 이름", index + 1), _settings.Favorites[index].Name);
+                var name = PromptName(L.F("도구함 {0} 이름", index + 1), fav.Name);
                 if (name == null) return;
-                _settings.Favorites[index].Name = name;
+                fav.Name = name;
                 _settings.Save();
                 RebuildFavorites();
                 Say(name.Length == 0 ? L.F("도구함 {0} 의 이름을 지웠습니다.", index + 1) : L.F("도구함 {0} 의 이름을 '{1}' 으로 정했습니다.", index + 1, name));
@@ -2082,7 +2394,7 @@ public sealed class EditorWindow : Window
             // 우클릭: 이 도구함 삭제
             b.PreviewMouseRightButtonUp += (_, e) =>
             {
-                if (index < _settings.Favorites.Count) _settings.Favorites.RemoveAt(index);
+                _settings.Favorites.Remove(fav);
                 _settings.Save();
                 RebuildFavorites();
                 Say(L.F("도구함 {0} 을(를) 삭제했습니다.", index + 1));
@@ -2091,7 +2403,9 @@ public sealed class EditorWindow : Window
             b.PreviewMouseDown += (_, e) =>
             {
                 if (e.ChangedButton != MouseButton.Middle) return;
-                _settings.Favorites[index] = CurrentFavorite();
+                var at = _settings.Favorites.IndexOf(fav);
+                if (at < 0) { RebuildFavorites(); return; }
+                _settings.Favorites[at] = CurrentFavorite();
                 _settings.Save();
                 RebuildFavorites();
                 Say(L.F("도구함 {0} 에 저장했습니다.", index + 1));
@@ -2204,7 +2518,7 @@ public sealed class EditorWindow : Window
 
             var label = new TextBlock
             {
-                Text = layer.IsBase ? L.F("{0} (캡처)", layer.Name) : layer.IsGrid ? layer.Name : layer.Name,
+                Text = layer.IsBase ? L.F("{0} (캡처)", layer.Name) : layer.Name,
                 Margin = new Thickness(4, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
@@ -2234,9 +2548,17 @@ public sealed class EditorWindow : Window
 
             row.MouseLeftButtonDown += (_, e) =>
             {
-                if (e.Source is Button || e.OriginalSource is FrameworkElement { Name: "grip" }) return;
+                if (e.Source is Button) return;
                 if (e.ClickCount >= 2) { RenameLayer(layer); return; }
                 ActivateLayer(layer);
+            };
+            // 휠 클릭: 선택 도구로 고른 것을 이 층으로 옮긴다
+            row.MouseDown += (_, e) =>
+            {
+                if (e.ChangedButton != MouseButton.Middle) return;
+                _canvas.MoveSelectionToLayer(layer);
+                _input.Focus();
+                e.Handled = true;
             };
 
             // 끌 때 놓을 위치를 파란 줄 하나로 보여 준다: 행 위쪽 줄(= 이 행 앞에 놓기), 마지막 행만 아래쪽 줄(= 맨 끝에 놓기)
@@ -2313,7 +2635,11 @@ public sealed class EditorWindow : Window
     private void SelectLayerStep(int dir)
     {
         var i = _doc.Layers.IndexOf(_doc.Active) + dir;
+        // 선택한 것이 있으면 그것도 함께 옮겨 간다. 격자 층에는 담을 수 없어 건너뛴다.
+        var carry = _canvas.CanMoveSelectionToLayer;
+        while (carry && i >= 0 && i < _doc.Layers.Count && _doc.Layers[i].IsGrid) i += dir;
         if (i < 0 || i >= _doc.Layers.Count) return;
+        if (carry && _canvas.MoveSelectionToLayer(_doc.Layers[i])) return;
         ActivateLayer(_doc.Layers[i]);
     }
 
@@ -2349,8 +2675,10 @@ public sealed class EditorWindow : Window
         _input.Focus();
     }
 
-    /// <summary>테마를 따르는 확인 창 (기본 MessageBox 는 다크 테마가 적용되지 않는다).</summary>
-    /// <summary>okKey 를 주면 그 키로도 확인하고, 두 단추에 단축키(확인 키 / Esc)를 적는다.</summary>
+    /// <summary>
+    /// 테마를 따르는 확인 창 (기본 MessageBox 는 다크 테마가 적용되지 않는다).
+    /// okKey 를 주면 그 키로도 확인하고, 두 단추에 단축키(확인 키 / Esc)를 적는다.
+    /// </summary>
     private bool ConfirmDialog(string message, string title, string okText, bool cancelIsDefault = false, Key? okKey = null)
     {
         var ok = new Button { Content = okKey == null ? okText : $"{okText} ({okKey})", IsDefault = !cancelIsDefault, Padding = new Thickness(18, 4, 18, 4), Margin = new Thickness(0, 0, 8, 0) };
@@ -2415,7 +2743,7 @@ public sealed class EditorWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) };
         var prev = new Button { Content = IconOnly(PrevIcon), Width = 26, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 -1") };
         var next = new Button { Content = IconOnly(NextIcon), Width = 26, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 +1") };
-        _stampBox.Width = 52;   // 오른쪽에 바탕색 칸이 함께 들어간다
+        _stampBox.Width = 52;
         _stampBox.MinHeight = 0;   // 옆의 < > 단추와 같은 높이로 맞춘다
         _stampBox.SetBinding(FrameworkElement.HeightProperty, new System.Windows.Data.Binding("ActualHeight") { Source = prev });
         _stampBox.Padding = new Thickness(4, 0, 4, 0);
@@ -2459,7 +2787,6 @@ public sealed class EditorWindow : Window
     private void UpdateStampUi()
     {
         var v = _canvas.StampValue;
-        _stampLabel.Text = v >= 1 ? L.T("다음 숫자") : L.T("모양 (숫자를 고르면 바뀜)");
         _stampBox.Text = StampText(v);
         _preview.InvalidateVisual();
     }
@@ -2500,7 +2827,7 @@ public sealed class EditorWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
-        if (_chalk) { WatchSwitcher(false); (System.Windows.Application.Current as App)?.UpdateChalkHotkey(this); }
+        if (_chalk) { WatchSwitcher(false); (System.Windows.Application.Current as App)?.UpdateChalkHotkey(this); _liveBlur?.Close(); }
         // (창 크기·최대화 저장은 Closing 에서 한다: Closed 때는 창이 이미 닫혀 WindowState 가 최대화로 읽히지 않는다)
         _doc.HistoryChanged -= UpdateHistoryUi;
         _doc.HistoryChanged -= PrunePins;
@@ -2511,6 +2838,12 @@ public sealed class EditorWindow : Window
         ThemeService.Changed -= OnThemeChanged;
         _canvas.ReleaseResources();
         _doc.Dispose();
+        // 마지막 편집창이 닫히면 설정 창과 설명서 창도 함께 닫는다.
+        if (!System.Windows.Application.Current.Windows.OfType<EditorWindow>().Any(w => w != this))
+        {
+            SettingsWindow.CloseIfOpen();
+            ManualWindow.CloseIfOpen();
+        }
         MemoryTrimmer.ScheduleTrim(TimeSpan.FromSeconds(3));
     }
 }

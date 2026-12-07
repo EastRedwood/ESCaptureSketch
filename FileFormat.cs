@@ -69,6 +69,7 @@ public static partial class FileFormat
     {
         public int Version { get; set; } = 1;
         public bool Whiteboard { get; set; }
+        public bool FromClipboard { get; set; }
         public int ActiveLayer { get; set; }
         public int GridStyle { get; set; }
         public uint GridColor { get; set; }
@@ -90,9 +91,11 @@ public static partial class FileFormat
         public int Layer { get; set; }
         public int Stamp { get; set; }
         public uint Bg { get; set; }
+        public bool Filled { get; set; }
         public int? Cover { get; set; }
         public string? Text { get; set; }
         public string? Image { get; set; }   // 붙여넣은 그림: zip 안의 PNG 파일 이름
+        public float Angle { get; set; }   // 시계 방향 회전(도), 0 이면 저장하지 않아도 같은 뜻
         public float[] Pts { get; set; } = Array.Empty<float>();
         public float[]? Mask { get; set; }   // 화면 자르기에 걸친 범위: 왼·위·오른·아래(첫 점 기준), 자른 때의 굵기
     }
@@ -110,8 +113,8 @@ public static partial class FileFormat
         foreach (var i in items)
             doc.Items.Add(new Item
             {
-                Kind = i.Kind, Color = i.Color, Width = i.Width, Stamp = i.Stamp, Bg = i.Bg, Cover = i.Cover, Text = i.Text,
-                Picture = i.Picture, Layer = doc.Layers[0], Pts = i.Pts.ToList(), Mask = i.Mask,
+                Kind = i.Kind, Color = i.Color, Width = i.Width, Stamp = i.Stamp, Bg = i.Bg, Filled = i.Filled, Cover = i.Cover, Text = i.Text,
+                Picture = i.Picture, Layer = doc.Layers[0], Pts = i.Pts.ToList(), Mask = i.Mask, Angle = i.Angle,
             });
         using var ms = new MemoryStream();
         Save(doc, ms);
@@ -150,7 +153,7 @@ public static partial class FileFormat
         var (items, layers, backgrounds) = Collect(doc);   // 기록에만 남은 것까지 (기록이 없으면 지금 목록 그대로)
         var pictures = new List<SKImage>();                // 같은 그림을 여러 물체가 가리키면 한 번만 담는다
 
-        ItemDto ToItem(Item i, int index)
+        ItemDto ToItem(Item i)
         {
             var picture = -1;
             if (i.Kind == ToolKind.Image && i.Picture != null)
@@ -166,9 +169,11 @@ public static partial class FileFormat
                 Layer = Math.Max(0, layers.IndexOf(i.Layer!)),
                 Stamp = i.Stamp,
                 Bg = i.Bg,
+                Filled = i.Filled,
                 Cover = i.Cover,
                 Text = i.Kind == ToolKind.Text ? i.Text : null,
                 Image = picture >= 0 ? $"img{picture}.png" : null,
+                Angle = i.Angle,
                 Pts = i.Pts.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
                 Mask = MaskData(i.Mask),
             };
@@ -178,6 +183,7 @@ public static partial class FileFormat
         {
             Version = 2,   // 2: 마커의 Color = 글자·테두리, Bg = 안쪽 (1: Color = 안쪽, Bg = 글자·테두리)
             Whiteboard = doc.Whiteboard,
+            FromClipboard = doc.FromClipboard,
             ActiveLayer = Math.Max(0, doc.Layers.IndexOf(doc.Active)),
             GridStyle = doc.GridStyle,
             Layers = doc.Layers.Select(ToLayer).ToList(),
@@ -241,7 +247,7 @@ public static partial class FileFormat
             return data;
         }
 
-        var doc = new Document { Whiteboard = dto.Whiteboard };
+        var doc = new Document { Whiteboard = dto.Whiteboard, FromClipboard = dto.FromClipboard };
         var bg = zip.GetEntry("bg.png");
         if (bg != null)
         {
@@ -274,9 +280,11 @@ public static partial class FileFormat
                 Layer = layers[Math.Clamp(d.Layer, 0, layers.Count - 1)],
                 Stamp = Math.Clamp(d.Stamp, -4, 1_000_000),
                 Bg = d.Bg,
+                Filled = d.Filled,
                 Cover = d.Cover is { } cover ? CoverMode.Normalize(cover) : CoverMode.Plain,   // 값이 없는 옛 파일은 흐림이었다
                 Text = Cut(d.Text, MaxTextChars),
                 Mask = ReadMask(d.Mask),
+                Angle = float.IsFinite(d.Angle) ? d.Angle % 360f : 0f,
             };
             // 옛 파일의 마커는 색의 뜻이 반대였다. 보이던 모습이 유지되게 맞바꾼다.
             if (dto.Version < 2 && kind == ToolKind.Stamp)
