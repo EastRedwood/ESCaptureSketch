@@ -25,7 +25,7 @@ namespace ESCaptureSketch;
 /// <summary>선 굵기·색·도구를 실제 선 예시로 보여 주는 미리보기. 왼쪽은 밝은 바탕, 오른쪽은 어두운 바탕.</summary>
 internal sealed class PreviewView : SKElement
 {
-    public Func<(ToolKind tool, SKColor color, float width, int stamp, uint bg)> Source { get; set; } = () => (ToolKind.Pen, SKColors.Red, 4, 1, 0u);
+    public Func<(ToolKind tool, SKColor color, float width, int stamp, uint bg, int variant, bool filled)> Source { get; set; } = () => (ToolKind.Pen, SKColors.Red, 4, 1, 0u, 0, false);
 
     private readonly SKPaint _paint = new();
 
@@ -36,8 +36,8 @@ internal sealed class PreviewView : SKElement
         var w = e.Info.Width;
         var h = e.Info.Height;
 
-        var (tool, color, width, stamp, bg) = Source();
-        if (tool == ToolKind.Blur) { DrawCoverPreview(canvas, w, h, color, width * scale, scale); return; }
+        var (tool, color, width, stamp, bg, variant, filled) = Source();
+        if (tool == ToolKind.Blur) { DrawCoverPreview(canvas, w, h, color, width * scale, scale, filled); return; }
 
         // 왼쪽은 밝은 바탕, 오른쪽은 어두운 바탕. 선 색이 그 바탕과 비슷하면(흰색·검정 등) 바탕에 색을 조금 넣어 선이 보이게 한다.
         var lum = (color.Red * 299 + color.Green * 587 + color.Blue * 114) / 1000;
@@ -54,7 +54,7 @@ internal sealed class PreviewView : SKElement
             return;
         }
         if (tool == ToolKind.Text) tool = ToolKind.Pen;
-        var item = new Item { Kind = tool, Color = color, Width = width * scale, Stamp = stamp, Bg = bg };
+        var item = new Item { Kind = tool, Color = color, Width = width * scale, Stamp = stamp, Bg = bg, Variant = variant, Filled = filled };
 
         float x0 = w * 0.12f, x1 = w * 0.88f, y0 = h * 0.22f, y1 = h * 0.78f;
         switch (tool)
@@ -81,7 +81,7 @@ internal sealed class PreviewView : SKElement
     }
 
     /// <summary>가리기 도구의 미리보기: 글자가 적힌 바탕의 가운데를 지금 설정의 방식으로 가려 보여 준다.</summary>
-    private void DrawCoverPreview(SKCanvas canvas, int w, int h, SKColor color, float width, float scale)
+    private void DrawCoverPreview(SKCanvas canvas, int w, int h, SKColor color, float width, float scale, bool solid)
     {
         if (w < 8 || h < 8) return;
         using var sample = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
@@ -93,7 +93,7 @@ internal sealed class PreviewView : SKElement
             for (var i = 0; i < 3; i++) c.DrawText(L.T("가나다 ABC 010-1234"), w / 2f, h * (0.27f + i * 0.27f), SKTextAlign.Center, font, ink);
         }
         using var doc = new Document { Background = SKImage.FromBitmap(sample) };
-        var item = new Item { Kind = ToolKind.Blur, Cover = CoverMode.Plain, Color = color, Width = width, Layer = doc.Layers[0] };
+        var item = new Item { Kind = ToolKind.Blur, Cover = solid ? CoverMode.Solid : CoverMode.Plain, Color = color, Width = width, Layer = doc.Layers[0] };
         item.Pts.Add(new SKPoint(w * 0.12f, h * 0.36f));
         item.Pts.Add(new SKPoint(w * 0.88f, h * 0.86f));
         doc.Items.Add(item);
@@ -137,6 +137,25 @@ public sealed class EditorWindow : Window
     private readonly WrapPanel _favPanel = new() { Margin = new Thickness(8, 0, 8, 4) };
     private readonly StackPanel _layerList = new();
     private readonly List<ToggleButton> _gridStyleButtons = new();   // 격자, 행열, 좌표
+    private readonly Dictionary<ToolKind, List<ToggleButton>> _shapeButtons = new();   // 네모·화살표의 모양, 레이저의 색 단추 (번호키 대상)
+    private (int Rect, int Arrow, int Fill, int Cover, bool NoBlur, bool Redraw, Item? Marker, int MarkerValue) _shownSelection = (-1, -1, -1, -1, false, false, null, 0);   // 옵션 상자에 반영한 선택 물체의 모양·안쪽색·가리기
+    private const double OptionButtonHeight = 24;   // 번호가 떠도 단추 높이가 변하지 않게 고정
+
+    /// <summary>옵션 상자의 선택 단추 하나 (index = 그 줄에서 몇 번째).</summary>
+    private static ToggleButton OptionChoice(string text, string? tip, int index) => new()
+    {
+        Content = text, ToolTip = tip, Height = OptionButtonHeight, MinHeight = 0, MinWidth = 0, Padding = new Thickness(0),
+        Margin = new Thickness(index == 0 ? 0 : 1, 0, 0, 0), Focusable = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
+    };
+
+    /// <summary>옵션 상자의 한 줄은 테두리 하나로 묶어 보인다.</summary>
+    private static Border OptionGroup(UIElement row) => new()
+    {
+        BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(1), Margin = new Thickness(0, 3, 3, 0), Child = row,
+    };
+    private readonly Dictionary<ToolKind, StackPanel> _optionSections = new();   // 옵션 상자의 도구별 칸
+    private Border? _optionBox;
     private readonly Border _curColorBox = new();
     private readonly Border _bgColorBox = new();
     private readonly TextBlock _bgColorText = new();
@@ -161,7 +180,8 @@ public sealed class EditorWindow : Window
         _chalk = doc.Chalkboard && chalkScreen != null;
         if (_chalk) _chalkBounds = chalkScreen!.Value;
         _settings = settings;
-        if (_doc.GridStyle == 0) _doc.GridStyle = Math.Clamp(settings.GridStyle, 0, 2);
+        // 옵션 상자의 값은 창마다 기본값에서 시작한다: 각진·투명 네모, 투명 동그라미, 한방향 화살표, 블러, 고정색 레이저(CanvasView 의 초깃값), 좌표 격자, 마커 1.
+        _doc.GridStyle = 2;
         settings.ApplyStartPen(ThemeService.IsDark);   // 편집창을 열 때마다 정한 색·굵기로 시작한다
         _canvas = new CanvasView(doc)
         {
@@ -229,6 +249,7 @@ public sealed class EditorWindow : Window
 
         _doc.HistoryChanged += UpdateHistoryUi;
         _doc.LayersChanged += RebuildLayers;
+        _doc.HistoryChanged += () => { if (_doc.ShowsBase != _shownBase) RebuildLayers(); };   // 화이트보드를 자르면 0층이 생기고, 되돌리면 사라진다
         _doc.ActiveChanged += RestoreToolAfterGrid;
         _doc.ActiveChanged += UpdateGridStyleButtons;
         _doc.LayersChanged += UpdateGridStyleButtons;    // 격자 층을 숨기거나 지웠을 때
@@ -238,8 +259,12 @@ public sealed class EditorWindow : Window
         AppSettings.GridChanged += OnFontChanged;   // 격자 옵션이 바뀌어도 같은 다시 그리기
         ThemeService.Changed += OnThemeChanged;
         _canvas.StampValueChanged += _ => UpdateStampUi();
+        _canvas.Painted += SyncOptionSelection;
+        _canvas.OptionKeysRequested += ShowShapeKeys;
+        _canvas.Notice += Say;
         _canvas.WidthWheel += w => { SetWidth(w); _canvas.RestyleGrid(width: _canvas.StrokeWidth); };   // 편집 중인 격자의 굵기도
         _canvas.FocusRequested += () => _input.Focus();
+        _canvas.PreviewMouseDown += (_, _) => RestoreWidthDisplay();   // 캔버스를 누르면(새로 그리기·선택 해제) 다음에 그릴 굵기를 다시 보인다
         _canvas.TextCommitted += () => _input.Text = "";
         _canvas.ArmTextRequested += text =>
         {
@@ -375,6 +400,7 @@ public sealed class EditorWindow : Window
         _preview.InvalidateVisual();   // 설정 저장: 가리기 방식이 바뀌었을 수 있다
         BuildKeymap();
         RefreshBarLabels();
+        UpdateColorLabels();
         UpdatePassButton();
         if (_chalk) SetRestoreButton(_chalkHidden);   // 숨긴 동안 설정을 바꿨으면 바로 따른다
     }
@@ -431,10 +457,10 @@ public sealed class EditorWindow : Window
         var work = SystemParameters.WorkArea;
 
         double w = 1100, h = 760;
-        if (doc.Background != null)
+        if (doc.Frame is { } frame)
         {
-            w = doc.Background.Width / dpi + 260;
-            h = doc.Background.Height / dpi + 130;
+            w = frame.Width / dpi + 260;
+            h = frame.Height / dpi + 130;
         }
 
         Width = Math.Clamp(w, MinWidth, work.Width * 0.92);
@@ -493,7 +519,7 @@ public sealed class EditorWindow : Window
                 ToolTip = $"{text} ({_settings.KeyFor(keyName)})" + (help == null ? "" : "\n" + help),
                 Focusable = false,
             };
-            b.Click += (_, _) => { if (kind == ToolKind.Stamp) PickStampTool(); else if (kind == ToolKind.Grid) PickGridTool(); else SelectTool(kind); };
+            b.Click += (_, _) => { if (kind == ToolKind.Stamp) PickStampTool(); else if (kind == ToolKind.Grid) PickGridTool(); else if (kind is ToolKind.Rect or ToolKind.Ellipse or ToolKind.Arrow or ToolKind.Laser or ToolKind.Blur or ToolKind.Crop) PickShapeTool(kind); else SelectTool(kind); };
             _toolButtons[kind] = b;
             left.Children.Add(b);
         }
@@ -502,13 +528,13 @@ public sealed class EditorWindow : Window
         AddTool(ToolKind.Pen, L.T("볼펜"), "Pen", freeLine);
         AddTool(ToolKind.Highlighter, L.T("형광펜"), "Highlighter", freeLine);
         AddTool(ToolKind.Line, L.T("선"), "Line", L.T("Ctrl : 15도 각도"));
-        AddTool(ToolKind.Rect, L.T("네모"), "Rect", L.T("Shift : 커서 위치 중심 그리기\nCtrl : 안쪽을 바탕색으로 채우기"));
-        AddTool(ToolKind.Ellipse, L.T("동그라미"), "Ellipse", L.T("Shift : 커서 위치 중심 그리기\nCtrl : 안쪽을 바탕색으로 채우기"));
-        AddTool(ToolKind.Crop, L.T("자르기"), "Crop", L.T("범위를 끌어 선택한 뒤 휠클릭으로 자릅니다. 우클릭 : 취소"));
+        AddTool(ToolKind.Rect, L.T("네모"), "Rect", L.T("Shift : 커서 위치 중심 그리기\n도구를 고른 뒤 1 · 2 : 각진 / 둥근 모서리\n3 · 4 : 안쪽색 투명 / 바탕색"));
+        AddTool(ToolKind.Ellipse, L.T("동그라미"), "Ellipse", L.T("Shift : 커서 위치 중심 그리기\n도구를 고른 뒤 1 · 2 : 안쪽색 투명 / 바탕색"));
+        AddTool(ToolKind.Crop, L.T("자르기"), "Crop", L.T("범위를 끌어 선택한 뒤 휠클릭으로 자릅니다. 범위 이동=휠 드래그. 우클릭 : 취소"));
         // 기본 툴팁 폭(320)이면 마지막 낱말만 다음 줄로 넘어가므로 설명이 한 줄에 들어가게 넓힌다.
         _toolButtons[ToolKind.Crop].ToolTip = new System.Windows.Controls.ToolTip { Content = _toolButtons[ToolKind.Crop].ToolTip, MaxWidth = 420 };
-        AddTool(ToolKind.Laser, L.T("레이저"), "Laser", freeLine);
-        AddTool(ToolKind.Arrow, L.T("화살표"), "Arrow", L.T("Ctrl : 15도 각도"));
+        AddTool(ToolKind.Laser, L.T("레이저"), "Laser", L.T("Shift : 자유직선\nCtrl : 15도 각도\n도구를 고른 뒤 1 · 2 · 3 : 고정색 / 현재색 / 무지개"));
+        AddTool(ToolKind.Arrow, L.T("화살표"), "Arrow", L.T("Ctrl : 15도 각도\n도구를 고른 뒤 1 · 2 : 한방향 / 양방향"));
 
 
         var undo = new Button { Content = IconOnly(PrevIcon), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 4, 0), Focusable = false,
@@ -564,7 +590,7 @@ public sealed class EditorWindow : Window
         AddTool(ToolKind.Blur, L.T("블러"), "Blur");   // Alt+6, 맨 끝
         // 마지막 줄(보안 안내)은 적색으로.
         var blurTip = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        blurTip.Inlines.Add(L.F("블러 ({0})\n범위를 흐리게 만듭니다. Ctrl=현재색 단색 상자, Shift=시작점 중심.\n", _settings.KeyFor("Blur")));
+        blurTip.Inlines.Add(L.F("블러 ({0})\n범위를 흐리게 만들거나 단색 상자로 가립니다. Shift=시작점 중심.\n도구를 고른 뒤 1 · 2 : 블러 / 단색\n", _settings.KeyFor("Blur")));
         blurTip.Inlines.Add(new System.Windows.Documents.Run(L.T("보안이 필요한 사항은 단색상자를 사용하십시오.")) { Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0x43, 0x36)) });
         _toolButtons[ToolKind.Blur].ToolTip = new System.Windows.Controls.ToolTip { Content = blurTip, MaxWidth = 420 };
 
@@ -687,7 +713,7 @@ public sealed class EditorWindow : Window
         panel.Children.Add(custom);
 
         // 현재색 · 바탕색: 칸을 누르면 파란 테두리로 선택되고, 위의 색 목록에서 고르면 선택된 칸의 색이 바뀐다.
-        var curRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var curRow = new StackPanel { Orientation = Orientation.Horizontal };
         _curColorBox.Width = 38; _curColorBox.Height = 24; _curColorBox.CornerRadius = new CornerRadius(3); _curColorBox.Cursor = Cursors.Hand;
         _bgColorBox.Width = 38; _bgColorBox.Height = 24; _bgColorBox.CornerRadius = new CornerRadius(3); _bgColorBox.Cursor = Cursors.Hand;
         _bgColorText.Text = L.T("자동"); _bgColorText.FontSize = 11; _bgColorText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center; _bgColorText.VerticalAlignment = VerticalAlignment.Center;
@@ -706,16 +732,17 @@ public sealed class EditorWindow : Window
         }
         _curColorBox.MouseLeftButtonUp += (_, _) => SetTarget(0);
         _bgColorBox.MouseLeftButtonUp += (_, _) => SetTarget(1);
-        _bgColorBox.MouseRightButtonUp += (_, _) => { SetTarget(1); SetBg(0); };
-        curRow.Children.Add(new TextBlock { Text = L.T("현재색"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        _bgColorBox.MouseRightButtonUp += (_, _) => { SetTarget(1); _canvas.RefillEditing(0); SetBg(0); };
+        curRow.Children.Add(ColorLabel(0, L.T("현재색"), new Thickness(0, 0, 6, 0)));
         curRow.Children.Add(_curColorBox);
-        curRow.Children.Add(new TextBlock { Text = L.T("바탕색"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 6, 0) });
+        curRow.Children.Add(ColorLabel(1, L.T("바탕색"), new Thickness(8, 0, 6, 0)));
         curRow.Children.Add(_bgColorBox);
         var pipette = PipetteButton(L.T("스포이드: 화면의 원하는 지점을 클릭해 그 색을 선택한 칸(현재색·바탕색)에 (우클릭·Esc: 취소)"));
         pipette.Margin = new Thickness(5, 0, 0, 0);
         pipette.Click += (_, _) => PickFromScreen();
         curRow.Children.Add(pipette);
-        panel.Children.Add(curRow);
+        // 전환 키를 긴 것으로 바꿔 패널 폭을 넘으면 줄 전체를 줄여 스포이드가 잘리지 않게 한다.
+        panel.Children.Add(new Viewbox { Child = curRow, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) });
         SetBg(_canvas.BgColor, persist: false);
         SetTarget(0);
 
@@ -735,7 +762,7 @@ public sealed class EditorWindow : Window
             widthReset.ToolTip = L.F("굵기를 기본값({0}px)으로", _settings.DefaultWidth) + (key.Length > 0 ? $" ({key})" : "");
         };
         widthReset.Click += (_, _) => { ResetWidth(); _input.Focus(); };
-        _widthSlider.ValueChanged += (_, e) => { if (!_updating) { SetWidth((float)Math.Round(e.NewValue)); _canvas.RestyleGrid(width: _canvas.StrokeWidth); } };
+        _widthSlider.ValueChanged += (_, e) => { if (!_updating) PickWidth((float)Math.Round(e.NewValue)); };
         _widthSlider.Focusable = false;
         _widthSlider.VerticalAlignment = VerticalAlignment.Center;
         var widthRow = new DockPanel();
@@ -744,55 +771,117 @@ public sealed class EditorWindow : Window
         widthRow.Children.Add(_widthSlider);
         panel.Children.Add(widthRow);
 
-        _preview.Source = () => (_canvas.Tool, _canvas.Color, _canvas.StrokeWidth, _canvas.StampValue, _canvas.BgColor);
+        _preview.Source = () => (_canvas.Tool, _canvas.Color, _canvas.StrokeWidth, _canvas.StampValue, _canvas.BgColor,
+            _canvas.Tool == ToolKind.Rect ? _canvas.RectStyle : _canvas.Tool == ToolKind.Arrow ? _canvas.ArrowStyle : 0,
+            CurrentFill(_canvas.Tool) == true);
         var previewFrame = new Border { BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Child = _preview, Margin = new Thickness(0, 4, 0, 0) };
         panel.Children.Add(previewFrame);
 
+        // 옵션 상자: 고른 도구의 옵션만 보인다. 자리는 늘 같은 높이로 잡아 둔다 (비어도 아래 레이어 목록이 움직이지 않게).
+        var options = new StackPanel();
+        var redrawLabel = (StackPanel)BarLabeled(RedrawIcon, L.T("다시 그리기"), "Redraw");
+        redrawLabel.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+        ((Viewbox)redrawLabel.Children[0]).Width = ((Viewbox)redrawLabel.Children[0]).Height = 13;
+        _redraw = new Button
+        {
+            Content = redrawLabel, Height = 22, MinHeight = 0, Padding = new Thickness(7, 0, 7, 0), Margin = new Thickness(0, 6, 0, 0), Focusable = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            IsEnabled = false, Opacity = 0.4, ToolTip = L.T("선택 대상을 다시 그려 같은레이어의 맨 위로 올립니다."),
+        };
+        ToolTipService.SetShowOnDisabled(_redraw, true);
+        _redraw.Click += (_, _) => { RedrawSelected(); _input.Focus(); };
+        StackPanel Section(ToolKind kind, string title)
+        {
+            var section = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 3) };
+            section.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) });
+            options.Children.Add(section);
+            _optionSections[kind] = section;
+            return section;
+        }
+
+        // 단추 한 줄. 고르면 pick(몇 번째) 을 부른다. 격자와 도형 옵션이 같이 쓴다.
+        List<ToggleButton> Row(StackPanel section, (string Text, string Tip)[] choices, Action<int> pick)
+        {
+            var row = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1 };
+            var buttons = new List<ToggleButton>();
+            foreach (var (text, tip) in choices)
+            {
+                var index = buttons.Count;
+                var b = OptionChoice(text, tip, index);
+                b.Click += (_, _) => { pick(index); _input.Focus(); };
+                buttons.Add(b);
+                row.Children.Add(b);
+            }
+            section.Children.Add(OptionGroup(row));
+            return buttons;
+        }
+
         // 마커: 값(숫자 또는 ? ! o x 별)을 고른다. 마커 도구에서 Shift+휠로도 바뀐다.
-        panel.Children.Add(new TextBlock { Text = L.T("마커"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) });
+        var stampSection = Section(ToolKind.Stamp, L.T("마커"));
         // 순서: 모양 단추(? ! o x ★ 1) → < 숫자 > 입력칸. ("다음 숫자" 글자는 없앴다)
-        var sym = new WrapPanel { Margin = new Thickness(0, 3, 0, 4) };
+        var sym = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1 };
         foreach (var (text, value) in new[] { ("?", 0), ("!", -1), ("o", -2), ("x", -3), ("★", -4), ("1", 1) })
         {
             var v = value;
-            var b = new Button { Content = text, Width = 30, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0), Focusable = false, ToolTip = v >= 1 ? L.T("숫자 1부터") : null };
-            b.Click += (_, _) => { _canvas.StampValue = v; UpdateStampUi(); SelectTool(ToolKind.Stamp); _input.Focus(); };
+            var b = OptionChoice(text, v >= 1 ? L.T("숫자 1부터") : null, _stampButtons.Count);
+            b.Height = 22;
+            b.Click += (_, _) =>
+            {
+                if (_canvas.EditedStamp is { } edit) ChangeStamp(edit, v);   // 편집 중인 마커를 바꾼다 (도구는 그대로)
+                else { _canvas.StampValue = v; UpdateStampUi(); SelectTool(ToolKind.Stamp); }
+                _input.Focus();
+            };
             sym.Children.Add(b);
             _stampButtons.Add((b, text, v));
         }
-        panel.Children.Add(sym);
-        panel.Children.Add(BuildStampNumberBox());
+        // 문양 줄과 숫자 줄은 하나의 값을 고르므로 테두리 하나로 묶는다.
+        stampSection.Children.Add(OptionGroup(new StackPanel { Children = { sym, BuildStampNumberBox() } }));
+        UpdateStampUi();
 
         // 격자 모양: 다음에 만드는 격자에 적용되고, 만든 격자는 그 모양으로 고정된다 (격자 레이어는 위쪽 도구 줄의 격자 단추로 추가).
-        panel.Children.Add(new TextBlock { Text = L.T("격자 모양"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) });
-        var styleRow = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Margin = new Thickness(0, 3, 0, 0) };
-        foreach (var (text, tip) in new[] { (L.T("격자"), L.T("줄만 있는 격자")), (L.T("행열"), L.T("행·열 표시 (1,2,3 / A,B,C)")), (L.T("좌표"), L.T("칸마다 좌표 (A1, B1 …), 바깥 행·열 표시 없음")) })
-        {
-            var style = _gridStyleButtons.Count;
-            var b = new ToggleButton
-            {
-                Content = text, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0), Focusable = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
-                ToolTip = L.F("{0}. 격자를 편집 중이면 그 격자의 모양을, 아니면 새로 만드는 격자의 모양을 정합니다.", tip),
-            };
-            b.Click += (_, _) =>
+        _gridStyleButtons.AddRange(Row(Section(ToolKind.Grid, L.T("격자 모양")),
+            new[] { (L.T("격자"), L.T("줄만 있는 격자")), (L.T("행열"), L.T("행·열 표시 (1,2,3 / A,B,C)")), (L.T("좌표"), L.T("칸마다 좌표 (A1, B1 …), 바깥 행·열 표시 없음")) }
+                .Select(c => (c.Item1, L.F("{0}. 격자를 편집 중이면 그 격자의 모양을, 아니면 새로 만드는 격자의 모양을 정합니다.", c.Item2))).ToArray(),
+            style =>
             {
                 if (_canvas.EditingGrid == null && _canvas.Tool != ToolKind.Grid) SelectTool(ToolKind.Grid);   // 마커 모양 단추처럼 도구도 고른다
                 SetGridStyle(style);
-                _input.Focus();
-            };
-            _gridStyleButtons.Add(b);
-            styleRow.Children.Add(b);
-        }
-        panel.Children.Add(styleRow);
+            }));
+
+        // 네모·화살표 모양: 새로 그리는 것에 적용되고, 편집 상태(점선 상자)의 도형도 바뀐다.
+        void ShapeRow(ToolKind kind, string title, (string Text, string Tip)[] shapes)
+            => _shapeButtons[kind] = Row(Section(kind, title), shapes, i => SetShapeStyle(kind, i));
+        ShapeRow(ToolKind.Rect, L.T("네모 모양"), [(L.T("각진"), L.T("각진 사각형")), (L.T("둥근"), L.T("모서리 둥근 사각형"))]);
+        ShapeRow(ToolKind.Arrow, L.T("화살표 모양"), [(L.T("한방향"), L.T("일반 화살표")), (L.T("양방향"), L.T("양방향 화살표"))]);
+
+        // 네모·동그라미 안쪽색: 두 도구가 한 칸을 같이 쓴다 (_shapeButtons 에서는 동그라미 자리). 네모에서는 모양 줄 아래에 보인다.
+        ShapeRow(ToolKind.Ellipse, L.T("안쪽색"), [(L.T("투명"), L.T("안쪽을 비웁니다")), (L.T("바탕색"), L.T("안쪽을 바탕색으로 채웁니다"))]);
+
+        // 가리기(블러): 흐림 또는 현재색 단색 상자.
+        ShapeRow(ToolKind.Blur, L.T("가리기 방식"), [(L.T("블러"), L.T("범위를 흐리게 만듭니다")), (L.T("단색"), L.T("현재색 상자로 덮습니다"))]);
+
+        // 자르기: 방식.
+        ShapeRow(ToolKind.Crop, L.T("자르기 방식"), [(L.T("상자"), L.T("모든 레이어에 걸쳐 상자 밖을 지우고 상자크기로 자릅니다.")), (L.T("닿은 대상"), L.T("현재 레이어에서 상자 테두리에 닿은 대상만 상자 밖 부분을 지웁니다"))]);
+
+        // 레이저: 색.
+        _shapeButtons[ToolKind.Laser] = Row(Section(ToolKind.Laser, L.T("레이저")), [(L.T("고정색"), L.T("적색")), (L.T("현재색"), L.T("고른 색")), (L.T("무지개"), L.T("긋는 대로 색이 바뀝니다"))], i => SetShapeStyle(ToolKind.Laser, i));
+
+        _optionBox = new Border
+        {
+            BorderBrush = ThemeService.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(5, 4, 2, 3), Margin = new Thickness(0, 12, 0, 0), Child = options, Height = 88,
+        };
+        panel.Children.Add(_optionBox);
+        panel.Children.Add(_redraw);   // 상자 밖, 레이어 제목 바로 위. 항상 보이고, 대상(고른 것·점선 상자)이 없으면 비활성
 
         // 레이어: 0번(캡처) 위에 쌓는다. 눈금(체크)으로 켜고 끄며, 복사·저장은 켜 둔 층만 합친다.
-        var layerHead = new DockPanel { Margin = new Thickness(0, 12, 0, 2) };
+        var layerHead = new DockPanel { Margin = new Thickness(0, 6, 0, 2) };
         var addLayer = new Button { Content = "+", Width = 26, Padding = new Thickness(0), Focusable = false, ToolTip = L.F("레이어 추가 ({0})", _settings.KeyFor("AddLayer")) };
         addLayer.Click += (_, _) => { _doc.AddLayer(); _input.Focus(); };
         DockPanel.SetDock(addLayer, Dock.Right);
         layerHead.Children.Add(addLayer);
         layerHead.Children.Add(new TextBlock { Text = L.T("레이어"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(layerHead);
+        _layerList.Margin = new Thickness(0, 0, 12, 0);   // 겹쳐 뜨는 세로 스크롤 막대가 줄 끝의 지우기(X)를 가리지 않게
         panel.Children.Add(new ScrollViewer { MaxHeight = 150, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _layerList });
 
         panel.Children.Add(new TextBlock
@@ -897,15 +986,21 @@ public sealed class EditorWindow : Window
         {
             _blurSyncQueued = false;
             if (!IsLoaded) return;
-            if (LiveBlur.Mode == 0) { _liveBlur?.Sync(Array.Empty<System.Drawing.Rectangle>(), 0); return; }
-            _liveBlur ??= new LiveBlurHost(this);
-            _liveBlur.Sync(_canvas.LiveBlurRects(), LiveBlur.Mode);
+            SyncLiveBlur();
         }), System.Windows.Threading.DispatcherPriority.Render);
+    }
+
+    private void SyncLiveBlur()
+    {
+        if (LiveBlur.Mode == 0) { _liveBlur?.Sync([], 0); return; }
+        _liveBlur ??= new LiveBlurHost(this, _canvas.Redraw);
+        _liveBlur.Sync(_canvas.LiveBlurRects(), LiveBlur.Mode);
     }
 
     /// <summary>
     /// 칠판 뒤의 지금 화면을 찍는다. 투명(레이어드) 창은 캡처 제외 설정이 안 되므로, DWM 에서 잠깐 가리고(약 0.1초) 찍은 뒤 되돌린다.
     /// 가려도 창의 활성 상태와 입력은 그대로다. 열려 있는 다른 칠판도 함께 가린다.
+    /// 가리는 동안 블러·단색 상자 밑이 드러나지 않게, 직전에 보이던 모습을 덮어 둔다(FreezeShade). 덮지 못하면 가리지 않고 포기한다.
     /// </summary>
     private SKImage? CaptureBehindChalk()
     {
@@ -921,10 +1016,22 @@ public sealed class EditorWindow : Window
             Dwm.DwmFlush();
             Dwm.DwmFlush();
         }
+        var shades = new List<FreezeShade>();
         try
         {
+            foreach (var w in chalks)
+                {
+                    using var seen = ScreenShot.Capture(w._chalkBounds);
+                    if (seen.CropToBitmap(w._chalkBounds) is not { } image || FreezeShade.Over(image, w._chalkBounds) is not { } shade)
+                    {
+                        Log.Write("칠판 뒤 화면 캡처 실패: 화면을 덮어 두지 못함");
+                        return null;
+                    }
+                    shades.Add(shade);
+                }
+            Dwm.DwmFlush();
             Cloak(true);
-            using var shot = ScreenShot.CaptureVirtualScreen();
+            using var shot = ScreenShot.Capture(_chalkBounds);
             return shot.CropToSkia(_chalkBounds);
         }
         catch (Exception ex)
@@ -932,7 +1039,11 @@ public sealed class EditorWindow : Window
             Log.Write("칠판 뒤 화면 캡처 실패: " + ex.Message);
             return null;
         }
-        finally { Cloak(false); }
+        finally
+        {
+            Cloak(false);   // 칠판이 다시 보인 뒤에 덮개를 걷는다
+            foreach (var shade in shades) shade.Dispose();
+        }
     }
 
     // ---- 고속 편집 ----
@@ -1496,6 +1607,8 @@ public sealed class EditorWindow : Window
         return icon;
     }
 
+    private const string RedrawIcon = "@M 3 12 a 9 9 0 0 1 9 -9 a 9.75 9.75 0 0 1 6.74 2.74 L 21 8 M 21 3 v 5 h -5 M 21 12 a 9 9 0 0 1 -9 9 a 9.75 9.75 0 0 1 -6.74 -2.74 L 3 16 M 8 16 H 3 v 5";   // 다시 그리기 (Lucide refresh-cw)
+    private Button? _redraw;
     private const string StrokeWidthIcon = "@M 3.25 3 h 17.5 M 4 7 h 16 a 1 1 0 0 1 1 1 v 2 a 1 1 0 0 1 -1 1 h -16 a 1 1 0 0 1 -1 -1 v -2 a 1 1 0 0 1 1 -1 z M 4 15 h 16 a 1 1 0 0 1 1 1 v 4 a 1 1 0 0 1 -1 1 h -16 a 1 1 0 0 1 -1 -1 v -4 a 1 1 0 0 1 1 -1 z";   // 굵기 (Lucide stroke-width)
     private const string EndIcon = "@M 7 18 l 6 -6 -6 -6 M 17 6 v 12";   // 끝단 (Lucide chevron-last)
     private const string NextIcon = "@M 9 18 l 6 -6 -6 -6";   // > (Lucide chevron-right)
@@ -1577,18 +1690,53 @@ public sealed class EditorWindow : Window
     private void ApplyPicked(SKColor c)
     {
         if (_target == 0) { _canvas.RecolorEditing(c); SetColor(c); }   // 편집 중인 글자·도형도 같은 색으로
-        else SetBg((uint)c);
+        else
+        {
+            var bg = (uint)c == 0 ? (uint)SKColors.Transparent : (uint)c;   // 바탕색 0 은 '자동' 이라, 투명한 검정은 투명색으로 바꿔 둔다
+            _canvas.RefillEditing(bg);
+            SetBg(bg);   // 선택한 채운 도형·마커의 안쪽도 같은 색으로
+        }
     }
 
     private void SetTarget(int target)
     {
         _target = target;
+        _canvas.BgTarget = target == 1;
+        RestoreWidthDisplay();
         _curColorBox.BorderBrush = target == 0 ? Brushes.DodgerBlue : Brushes.Gray;
         _curColorBox.BorderThickness = new Thickness(target == 0 ? 3 : 1);
         _bgColorBox.BorderBrush = target == 1 ? Brushes.DodgerBlue : Brushes.Gray;
         _bgColorBox.BorderThickness = new Thickness(target == 1 ? 3 : 1);
         BlinkBgBorder(target == 1);
         UpdateSwatchSelection();
+        UpdateColorLabels();
+    }
+
+    // 현재색·바탕색 칸 앞의 글자 (0 = 현재색, 1 = 바탕색). 이름과 전환 키를 겹쳐 두어, 바뀌어도 칸이 움직이지 않는다.
+    private readonly (TextBlock Name, TextBlock Key)[] _colorLabels = new (TextBlock, TextBlock)[2];
+
+    private UIElement ColorLabel(int target, string name, Thickness margin)
+    {
+        TextBlock Make(string text) => new() { Text = text, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var (n, k) = _colorLabels[target] = (Make(name), Make(""));
+        var cell = new Grid { Margin = margin };
+        cell.Children.Add(n);
+        cell.Children.Add(k);
+        return cell;
+    }
+
+    /// <summary>도구 줄 표시가 단축키면, 선택되지 않은 칸의 이름 자리에 그 칸으로 바꾸는 키(기본 Ctrl+R)를 보인다.</summary>
+    private void UpdateColorLabels()
+    {
+        var key = _settings.ToolbarShowKeys ? _settings.KeyFor("ColorTarget") : "";
+        for (var i = 0; i < _colorLabels.Length; i++)
+        {
+            var (n, k) = _colorLabels[i];
+            var showKey = !string.IsNullOrWhiteSpace(key) && i != _target;
+            k.Text = key;
+            k.Visibility = string.IsNullOrWhiteSpace(key) ? Visibility.Collapsed : showKey ? Visibility.Visible : Visibility.Hidden;
+            n.Visibility = showKey ? Visibility.Hidden : Visibility.Visible;
+        }
     }
 
     private System.Windows.Threading.DispatcherTimer? _bgBlink;
@@ -1646,22 +1794,44 @@ public sealed class EditorWindow : Window
     }
 
     /// <summary>선 굵기를 설정의 기본값으로 (패널의 슬라이더를 옮긴 것과 같다).</summary>
-    private void ResetWidth()
+    private void ResetWidth() => PickWidth(_settings.DefaultWidth);
+
+    private bool _widthShowsText;   // 슬라이더가 도형 글자 크기값을 보이는 중 (다음에 그릴 굵기와 다를 수 있다)
+
+    /// <summary>패널에서 굵기를 정한다: 편집·선택 중인 것에도 적용한다. 도형의 글자 크기만 바꾼 것이면 다음에 그릴 굵기는 두고 표시만 옮긴다.</summary>
+    private void PickWidth(float w)
     {
-        SetWidth(_settings.DefaultWidth);
+        if (_canvas.ApplyWidth(w))
+        {
+            ShowWidth(w);
+            _widthShowsText = true;
+            return;
+        }
+        SetWidth(w);
         _canvas.RestyleGrid(width: _canvas.StrokeWidth);
+    }
+
+    /// <summary>글자 크기를 보이던 슬라이더를 다음에 그릴 굵기로 되돌린다.</summary>
+    private void RestoreWidthDisplay()
+    {
+        if (_widthShowsText) ShowWidth(_canvas.StrokeWidth);
+        _widthShowsText = false;
+    }
+
+    private void ShowWidth(float w)
+    {
+        _updating = true;
+        _widthSlider.Value = Math.Min(w, _widthSlider.Maximum);
+        _updating = false;
+        _widthLabel.Text = $"{w:0} px";
     }
 
     private void SetWidth(float w, bool save = true)
     {
         w = Math.Clamp(w, 1, 200);
         _canvas.StrokeWidth = w;
-
-        _updating = true;
-        _widthSlider.Value = Math.Min(w, _widthSlider.Maximum);
-        _updating = false;
-
-        _widthLabel.Text = $"{w:0} px";
+        _widthShowsText = false;
+        ShowWidth(w);
         _preview.InvalidateVisual();
         UpdateFavHighlight();
 
@@ -1782,12 +1952,13 @@ public sealed class EditorWindow : Window
         Say(L.T("색 번호: 1~9 를 누르십시오 (Esc: 취소)"));
     }
 
-    // ---- 단추 번호: 마커·격자 도구를 고르면 오른쪽 패널의 모양 단추에 번호가 뜨고, 그 숫자 키로 고른다 ----
+    // ---- 단추 번호: 마커·격자·네모·화살표 도구를 고르면 오른쪽 패널의 모양 단추에 번호가 뜨고, 그 숫자 키로 고른다 ----
 
-    private readonly List<(Button Button, string Text, int Value)> _stampButtons = new();
+    private readonly List<(ToggleButton Button, string Text, int Value)> _stampButtons = new();
     private List<(System.Windows.Controls.ContentControl Button, object Content)>? _numbered;   // 번호가 떠 있는 단추들 (원래 내용)
-    private string _numberAction = "";        // 번호를 띄운 동작 ("Stamp" 또는 "Grid")
+    private string _numberAction = "";        // 번호를 띄운 동작 ("Stamp", "Grid", "Rect", "Arrow")
     private Action<int>? _numberPick;
+    private int _rectPicked;                  // 네모 번호키에서 고른 묶음 (1 = 모양, 2 = 안쪽색). 둘 다 고르면 번호를 끈다
 
     /// <summary>마커 도구를 고른다 (도구 단추·단축키). 번호가 떠 있을 때 다시 고르면 번호를 끈다.</summary>
     private void PickStampTool()
@@ -1806,7 +1977,163 @@ public sealed class EditorWindow : Window
         var shown = _numbered != null && _numberAction == "Grid";
         HideNumberKeys();
         SelectTool(ToolKind.Grid);
-        if (!shown) ShowNumberKeys("Grid", L.T("격자 모양"), _gridStyleButtons.Cast<System.Windows.Controls.ContentControl>().ToList(), SetGridStyle);
+        if (!shown) ShowShapeKeys(ToolKind.Grid);
+    }
+
+    /// <summary>네모·동그라미·화살표·레이저·블러·자르기 도구를 고른다. 번호 규칙은 마커와 같다.</summary>
+    private void PickShapeTool(ToolKind kind)
+    {
+        var action = kind.ToString();
+        var shown = _numbered != null && _numberAction == action;
+        HideNumberKeys();
+        SelectTool(kind);
+        if (!shown) ShowShapeKeys(kind);
+    }
+
+    private void ShowShapeKeys(ToolKind kind)
+    {
+        if (kind == ToolKind.Grid) ShowNumberKeys("Grid", L.T("격자 모양"), _gridStyleButtons.Cast<System.Windows.Controls.ContentControl>().ToList(), SetGridStyle);
+        else if (kind == ToolKind.Rect)   // 1·2 모양, 3·4 안쪽색
+            ShowNumberKeys("Rect", L.T("네모 모양·안쪽색"), _shapeButtons[kind].Concat(_shapeButtons[ToolKind.Ellipse]).Cast<System.Windows.Controls.ContentControl>().ToList(),
+                i => { if (i < 2) SetShapeStyle(ToolKind.Rect, i); else SetShapeStyle(ToolKind.Ellipse, i - 2); });
+        else ShowNumberKeys(kind.ToString(), L.T(kind == ToolKind.Ellipse ? "안쪽색" : kind == ToolKind.Blur ? "가리기 방식" : kind == ToolKind.Arrow ? "화살표 모양" : kind == ToolKind.Crop ? "자르기 방식" : "레이저 색"),
+            _shapeButtons[kind].Cast<System.Windows.Controls.ContentControl>().ToList(), i => SetShapeStyle(kind, i));
+    }
+
+    private static readonly string[] LaserColors = ["Fixed", "Color", "Rainbow"];
+
+        private void SetLaser(int color)
+    {
+        _canvas.LaserColor = color;
+        UpdateOptionBox();
+        UpdateFavHighlight();
+    }
+
+    /// <summary>안쪽색(참 = 바탕색). 규칙은 모양과 같고, 새로 그릴 값은 지금 도구(네모·동그라미)의 것을 바꾼다.</summary>
+    private void SetFill(bool filled)
+    {
+        if (_canvas.Tool != ToolKind.Select)
+        {
+            if (_canvas.Tool == ToolKind.Rect) _canvas.RectFill = filled;
+            else if (_canvas.Tool == ToolKind.Ellipse) _canvas.EllipseFill = filled;
+        }
+        _canvas.FillEditing(filled);
+        UpdateOptionBox();
+        _preview.InvalidateVisual();
+        UpdateFavHighlight();
+    }
+
+    /// <summary>도구함·미리보기용: 네모·동그라미는 안쪽 채움, 블러는 단색 여부. 그 밖은 null.</summary>
+    private bool? CurrentFill(ToolKind tool) => tool == ToolKind.Rect ? _canvas.RectFill : tool == ToolKind.Ellipse ? _canvas.EllipseFill : tool == ToolKind.Blur ? _canvas.BlurSolid : null;
+
+    private void SetCover(bool solid)
+    {
+        if (!solid && _canvas.BlurBlocked) { Say(L.T("실시간 블러는 회전을 지원하지 않습니다.")); return; }
+        if (_canvas.Tool != ToolKind.Select) _canvas.BlurSolid = solid;
+        _canvas.CoverEditing(solid);
+        UpdateOptionBox();
+        _preview.InvalidateVisual();
+        UpdateFavHighlight();
+    }
+
+    private void SetShapeStyle(ToolKind kind, int variant)
+    {
+        if (kind == ToolKind.Laser) { SetLaser(variant); return; }
+        if (kind == ToolKind.Crop) { _canvas.CropTouching = variant == 1; UpdateOptionBox(); return; }
+        if (kind == ToolKind.Ellipse) { SetFill(variant == 1); return; }   // 동그라미 자리의 단추는 안쪽색
+        if (kind == ToolKind.Blur) { SetCover(variant == 1); return; }
+        if (_canvas.Tool != ToolKind.Select)   // 선택 도구에서는 고른 도형만 바꾸고, 새로 그릴 모양은 그대로 둔다
+        {
+            if (kind == ToolKind.Rect) _canvas.RectStyle = variant;
+            else _canvas.ArrowStyle = variant;
+        }
+        _canvas.ReshapeEditing(kind, variant);
+        UpdateOptionBox();
+        _preview.InvalidateVisual();
+        UpdateFavHighlight();
+    }
+
+    /// <summary>
+    /// 옵션 상자: 지금 도구의 칸만 보이고, 고른 모양의 단추가 눌려 보인다.
+    /// 선택 도구에서는 고른 네모·동그라미·화살표의 칸(여럿이면 함께), 격자를 편집 중이면 격자 칸.
+    /// </summary>
+    private void UpdateOptionBox()
+    {
+        if (_optionBox == null) return;
+        var grid = _canvas.EditingGrid != null;
+        var select = _canvas.Tool == ToolKind.Select;
+        _shownSelection = ShapeSelection();
+        var tool = _canvas.Tool;
+        _redraw!.IsEnabled = _shownSelection.Redraw;
+        _redraw.Opacity = _redraw.IsEnabled ? 1 : 0.4;   // 테마의 비활성 모양만으로는 아이콘·글자가 흐려지지 않는다
+        var marker = grid ? null : _canvas.EditedStamp;   // 편집 중인 마커가 있으면 그 마커의 칸을 보인다
+        var showRect = !grid && marker == null && (select ? _shownSelection.Rect >= 0 : tool == ToolKind.Rect);
+        var showArrow = !grid && marker == null && (select ? _shownSelection.Arrow >= 0 : tool == ToolKind.Arrow);
+        var showFill = !grid && marker == null && (select ? _shownSelection.Fill >= 0 : tool is ToolKind.Rect or ToolKind.Ellipse);
+        var showCover = !grid && marker == null && (select ? _shownSelection.Cover >= 0 : tool == ToolKind.Blur);
+        foreach (var (kind, section) in _optionSections)
+        {
+            var show = kind == ToolKind.Rect ? showRect : kind == ToolKind.Arrow ? showArrow : kind == ToolKind.Ellipse ? showFill : kind == ToolKind.Blur ? showCover
+                : grid ? kind == ToolKind.Grid : marker != null ? kind == ToolKind.Stamp : !select && kind == tool;
+            section.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // 모양·안쪽색·가리기 칸은 상자 높이에 맞춘다: 두 줄이면 제목은 맨 위 하나만, 세 줄부터는 제목 없이 줄 간격(네 줄이면 단추 높이도)을 줄인다.
+        var shown = new (ToolKind Kind, bool On)[] { (ToolKind.Rect, showRect), (ToolKind.Arrow, showArrow), (ToolKind.Ellipse, showFill), (ToolKind.Blur, showCover) }.Where(x => x.On).ToList();
+        for (var i = 0; i < shown.Count; i++)
+        {
+            var section = _optionSections[shown[i].Kind];
+            var title = (TextBlock)section.Children[0];
+            title.Visibility = i == 0 && shown.Count < 3 ? Visibility.Visible : Visibility.Collapsed;
+            title.Text = L.T(shown[i].Kind switch
+            {
+                ToolKind.Rect => shown.Count == 1 ? "네모 모양" : select && showArrow ? "도형 모양" : "네모",
+                ToolKind.Arrow => shown.Count == 1 ? "화살표 모양" : "도형 모양",
+                ToolKind.Blur => "가리기 방식",
+                _ => "안쪽색",
+            });
+            section.Margin = new Thickness(0, 0, 0, shown.Count == 1 ? 3 : 0);
+            var group = (Border)section.Children[1];
+            group.Margin = new Thickness(0, shown.Count < 3 ? 3 : shown.Count == 3 ? 2 : i == 0 ? 0 : 1, 3, 0);
+            group.Padding = new Thickness(shown.Count < 4 ? 1 : 0);
+            foreach (var button in _shapeButtons[shown[i].Kind])
+            {
+                button.Height = shown.Count == 1 ? OptionButtonHeight : shown.Count == 2 ? 22 : shown.Count == 3 ? 20 : 17;
+                if (shown.Count < 4) button.ClearValue(System.Windows.Controls.Control.FontSizeProperty); else button.FontSize = 10.5;   // 낮은 단추에서 글자가 잘리지 않게
+            }
+        }
+
+        void Check(List<ToggleButton> buttons, int on) { for (var i = 0; i < buttons.Count; i++) buttons[i].IsChecked = i == on; }
+        foreach (var (kind, buttons) in _shapeButtons)
+            Check(buttons, kind switch
+            {
+                ToolKind.Laser => _canvas.LaserColor,
+                ToolKind.Crop => _canvas.CropTouching ? 1 : 0,
+                ToolKind.Ellipse => select ? _shownSelection.Fill : CurrentFill(tool) == true ? 1 : 0,
+                ToolKind.Rect => select ? _shownSelection.Rect : _canvas.RectStyle,
+                ToolKind.Blur => select ? _shownSelection.Cover : _canvas.BlurSolid ? 1 : 0,
+                _ => select ? _shownSelection.Arrow : _canvas.ArrowStyle,
+            });
+
+        UpdateStampUi();
+
+        // 실시간 블러 칠판의 돌린 단색 상자는 블러로 바꿀 수 없다.
+        var blur = _shapeButtons[ToolKind.Blur][0];
+        blur.IsEnabled = !_shownSelection.NoBlur;
+        blur.ToolTip = _shownSelection.NoBlur ? L.T("실시간 블러는 회전을 지원하지 않습니다.") : L.T("범위를 흐리게 만듭니다");
+        ToolTipService.SetShowOnDisabled(blur, true);
+    }
+
+    private (int Rect, int Arrow, int Fill, int Cover, bool NoBlur, bool Redraw, Item? Marker, int MarkerValue) ShapeSelection()
+    {
+        var marker = _canvas.EditedStamp;   // 목록 검색이 들어 있어 한 번만 구한다 (그릴 때마다 불린다)
+        return (_canvas.SelectedVariant(ToolKind.Rect), _canvas.SelectedVariant(ToolKind.Arrow), _canvas.SelectedFill(), _canvas.SelectedCover(), _canvas.BlurBlocked, _canvas.CanRedraw, marker, marker?.Stamp ?? 0);
+    }
+
+    /// <summary>선택은 여러 곳에서 바뀌므로, 화면을 그린 뒤 고른 도형이 달라졌는지 보고 옵션 상자를 맞춘다.</summary>
+    private void SyncOptionSelection()
+    {
+        if (ShapeSelection() != _shownSelection) UpdateOptionBox();
     }
 
     /// <summary>편집 중인 격자가 있으면 그 격자의 모양을, 아니면 새로 만드는 격자의 모양을 정한다.</summary>
@@ -1816,7 +2143,6 @@ public sealed class EditorWindow : Window
         else if (style != _doc.GridStyle)
         {
             _doc.GridStyle = style;
-            _settings.GridStyle = style;
             _settings.Save();
         }
         UpdateGridStyleButtons();
@@ -1825,6 +2151,7 @@ public sealed class EditorWindow : Window
     /// <summary>격자 모양 단추는 격자 도구를 쓰거나 격자를 편집 중일 때만 눌려 보인다.</summary>
     private void UpdateGridStyleButtons()
     {
+        UpdateOptionBox();
         var on = _canvas.EditingGrid?.Style ?? (_canvas.Tool == ToolKind.Grid ? _doc.GridStyle : -1);
         for (var i = 0; i < _gridStyleButtons.Count; i++) _gridStyleButtons[i].IsChecked = i == on;
     }
@@ -1836,6 +2163,7 @@ public sealed class EditorWindow : Window
         _numbered = buttons.Select(b => (b, b.Content)).ToList();
         _numberAction = action;
         _numberPick = pick;
+        _rectPicked = 0;
         for (var i = 0; i < buttons.Count; i++)
         {
             var label = new TextBlock { IsHitTestVisible = false };
@@ -1862,8 +2190,14 @@ public sealed class EditorWindow : Window
         if (_numbered != null && digit >= 0 && digit < _numbered.Count)
         {
             var pick = _numberPick;
+            var picked = _numberAction == "Rect" ? _rectPicked | (digit < 2 ? 1 : 2) : 3;
             HideNumberKeys();
             pick?.Invoke(digit);
+            if (picked != 3)   // 네모: 다른 묶음이 남았으면 번호를 다시 띄운다 (눌린 단추에 맞춰 글자색도 새로)
+            {
+                ShowShapeKeys(ToolKind.Rect);
+                _rectPicked = picked;
+            }
             return true;
         }
         if (key == Key.Escape) { HideNumberKeys(); return true; }
@@ -1914,7 +2248,7 @@ public sealed class EditorWindow : Window
         if (_colorKeysFrom >= 0 && HandleColorKey(key)) { e.Handled = true; return; }
         if (_numbered != null && HandleNumberKey(key, Keyboard.Modifiers)) { e.Handled = true; return; }
         if (!_keymap.TryGetValue(new Gesture(Keyboard.Modifiers, key), out var name)) return;
-        if (e.IsRepeat && (name.StartsWith("ColorKeys") || name is "Stamp" or "Grid")) { e.Handled = true; return; }   // 누르고 있어도 깜빡이지 않게
+        if (e.IsRepeat && (name.StartsWith("ColorKeys") || name is "Stamp" or "Grid" or "Rect" or "Ellipse" or "Arrow" or "Laser" or "Blur")) { e.Handled = true; return; }   // 누르고 있어도 깜빡이지 않게
         if (RunAction(name)) e.Handled = true;
     }
 
@@ -1944,14 +2278,14 @@ public sealed class EditorWindow : Window
             case "Pen": SelectTool(ToolKind.Pen); break;
             case "Highlighter": SelectTool(ToolKind.Highlighter); break;
             case "Line": SelectTool(ToolKind.Line); break;
-            case "Rect": SelectTool(ToolKind.Rect); break;
-            case "Ellipse": SelectTool(ToolKind.Ellipse); break;
-            case "Arrow": SelectTool(ToolKind.Arrow); break;
-            case "Crop": SelectTool(ToolKind.Crop); break;
+            case "Rect": PickShapeTool(ToolKind.Rect); break;
+            case "Ellipse": PickShapeTool(ToolKind.Ellipse); break;
+            case "Arrow": PickShapeTool(ToolKind.Arrow); break;
+            case "Crop": PickShapeTool(ToolKind.Crop); break;
             case "Stamp": PickStampTool(); break;
-            case "Blur": SelectTool(ToolKind.Blur); break;
+            case "Blur": PickShapeTool(ToolKind.Blur); break;
             case "Select": SelectTool(ToolKind.Select); break;
-            case "Laser": SelectTool(ToolKind.Laser); break;
+            case "Laser": PickShapeTool(ToolKind.Laser); break;
             case "AddLayer": _doc.AddLayer(); break;
             case "LayerHide": _doc.Active.Visible = !_doc.Active.Visible; _doc.RaiseLayersChanged(); break;
             case "LayerUp": MoveActiveLayer(+1); break;
@@ -1975,6 +2309,7 @@ public sealed class EditorWindow : Window
                 break;
             case "Cut": return CutSelected();
             case "DeleteSelection": return DeleteSelected();
+            case "Redraw": return RedrawSelected();
             case "Save": SaveImage(); break;
             case "SaveAs": SaveImageAs(); break;
             case "Close": Close(); break;
@@ -2051,6 +2386,14 @@ public sealed class EditorWindow : Window
         var count = _canvas.DeleteSelection();
         if (count == 0) return false;
         Say(L.F("{0}개를 지웠습니다. 이전(Ctrl+Z)으로 되돌립니다.", count));
+        return true;
+    }
+
+    private bool RedrawSelected()
+    {
+        if (_canvas.HasActiveText) return false;
+        if (_canvas.RedrawOnTop() is not { } count) return false;
+        Say(count == 0 ? L.T("이미 맨 위에 있습니다.") : L.F("{0}개를 맨 위에 다시 그렸습니다. 이전(Ctrl+Z)으로 되돌립니다.", count));
         return true;
     }
 
@@ -2299,7 +2642,7 @@ public sealed class EditorWindow : Window
         if (_canvas.HasActiveText)
         {
             // 글자를 쓰는 중에는 복사해 둔 글자의 내용만 입력 위치에 넣는다.
-            var text = string.Join("\n", objects.Where(o => o.Kind == ToolKind.Text).Select(o => o.Text));
+            var text = string.Join("\n", objects.Where(o => o.Text.Length > 0).Select(o => o.Text));
             if (text.Length > 0) { _input.SelectedText = text; _input.CaretIndex = _input.SelectionStart + _input.SelectionLength; _input.SelectionLength = 0; }
             return;
         }
@@ -2335,6 +2678,7 @@ public sealed class EditorWindow : Window
             return false;   // 편집 중인 Ctrl+V 는 입력칸에 맡긴다 (조합 중인 한글도 표준대로 처리)
 
         _input.Focus();
+        _canvas.UpdateArm();   // 글자가 든 도형에 붙이면 원래 글자 뒤에 붙게
         _input.Paste();     // 입력칸의 글자가 바뀌면 캔버스에 글자 입력이 시작된다
         return true;
     }
@@ -2405,7 +2749,9 @@ public sealed class EditorWindow : Window
                 if (e.ChangedButton != MouseButton.Middle) return;
                 var at = _settings.Favorites.IndexOf(fav);
                 if (at < 0) { RebuildFavorites(); return; }
-                _settings.Favorites[at] = CurrentFavorite();
+                var saved = CurrentFavorite();
+                saved.Name = _settings.Favorites[at].Name;   // 직접 붙인 이름은 덮어써도 남긴다
+                _settings.Favorites[at] = saved;
                 _settings.Save();
                 RebuildFavorites();
                 Say(L.F("도구함 {0} 에 저장했습니다.", index + 1));
@@ -2427,12 +2773,21 @@ public sealed class EditorWindow : Window
     }
 
     private Favorite CurrentFavorite() => new() { Tool = _canvas.Tool.ToString(), Color = (uint)_canvas.Color, Width = _canvas.StrokeWidth, BgColor = _canvas.BgColor,
-        Stamp = _canvas.Tool == ToolKind.Stamp ? _canvas.StampValue : null };   // 마커 번호는 마커 도구함에만
+        Stamp = _canvas.Tool == ToolKind.Stamp ? _canvas.StampValue : null,   // 마커 번호는 마커 도구함에만
+        Variant = CurrentVariant(_canvas.Tool),
+        Fill = CurrentFill(_canvas.Tool),
+        Laser = _canvas.Tool == ToolKind.Laser ? LaserColors[_canvas.LaserColor] : null };
+
+    /// <summary>지금 새로 그릴 모양: 네모·화살표만, 그 밖은 null.</summary>
+    private int? CurrentVariant(ToolKind tool) => tool == ToolKind.Rect ? _canvas.RectStyle : tool == ToolKind.Arrow ? _canvas.ArrowStyle : null;
 
     /// <summary>불러온 도구함의 도구·색·굵기가 지금과 그대로면 그 버튼 글자를 파랑으로, 달라지면 원래 색으로.</summary>
     private void UpdateFavHighlight()
     {
-        if (_loadedFav != null && (_canvas.Tool.ToString() != _loadedFav.Tool || (uint)_canvas.Color != _loadedFav.Color || _canvas.BgColor != _loadedFav.BgColor || Math.Abs(_canvas.StrokeWidth - _loadedFav.Width) > 0.01))
+        if (_loadedFav != null && (_loadedFav.Variant is { } shape && CurrentVariant(_canvas.Tool) != shape
+            || _loadedFav.Fill is { } fill && CurrentFill(_canvas.Tool) != fill
+            || _loadedFav.Laser is { } laser && laser != LaserColors[_canvas.LaserColor]
+            || _canvas.Tool.ToString() != _loadedFav.Tool || (uint)_canvas.Color != _loadedFav.Color || _canvas.BgColor != _loadedFav.BgColor || Math.Abs(_canvas.StrokeWidth - _loadedFav.Width) > 0.01))
             _loadedFav = null;
         foreach (var (b, f) in _favButtons)
         {
@@ -2449,6 +2804,23 @@ public sealed class EditorWindow : Window
         SetWidth((float)f.Width);
         SetBg(f.BgColor);
         if (f.Stamp is { } stamp) { _canvas.StampValue = stamp; UpdateStampUi(); }
+        // 모양·레이저 색은 다음에 그릴 것에만 (편집 중인 도형은 바꾸지 않는다).
+        if (f.Variant is 0 or 1)
+        {
+            if (_canvas.Tool == ToolKind.Rect) _canvas.RectStyle = f.Variant.Value;
+            else if (_canvas.Tool == ToolKind.Arrow) _canvas.ArrowStyle = f.Variant.Value;
+            UpdateOptionBox();
+            _preview.InvalidateVisual();
+        }
+        if (f.Fill is { } fill && _canvas.Tool is ToolKind.Rect or ToolKind.Ellipse or ToolKind.Blur)
+        {
+            if (_canvas.Tool == ToolKind.Blur) _canvas.BlurSolid = fill;
+            else if (_canvas.Tool == ToolKind.Rect) _canvas.RectFill = fill;
+            else _canvas.EllipseFill = fill;
+            UpdateOptionBox();
+            _preview.InvalidateVisual();
+        }
+        if (f.Laser is { } laser && Array.IndexOf(LaserColors, laser) is >= 0 and var color) SetLaser(color);
         _loadedFav = f;
         UpdateFavHighlight();
         _input.Focus();
@@ -2462,6 +2834,11 @@ public sealed class EditorWindow : Window
     private int _dragFrom = -1;        // 끌고 있는 층의 표시 순서(맨 위 = 0)
     private int _dropAt = -1;          // 놓을 위치: 표시 순서에서 이 행 앞(0..개수)
 
+    private bool _shownBase;   // 레이어 목록에 0층을 보였는가
+
+    /// <summary>레이어 목록에 보이는 층 (아래부터).</summary>
+    private List<Layer> ShownLayers() => _doc.Layers.Where(l => !l.IsBase || _doc.ShowsBase).ToList();
+
     private void RebuildLayers()
     {
         _layerList.Children.Clear();
@@ -2469,10 +2846,13 @@ public sealed class EditorWindow : Window
         _layerTopLines.Clear();
         _layerBottomLines.Clear();
 
-        // 위층이 위에 보이게: 표시 순서 d=0 이 맨 위(= 목록의 마지막)
-        for (var d = 0; d < _doc.Layers.Count; d++)
+        // 위층이 위에 보이게: 표시 순서 d=0 이 맨 위(= 목록의 마지막). 이미지가 없는 문서의 0층은 빼고 보인다.
+        _shownBase = _doc.ShowsBase;
+        var rows = ShownLayers();
+        rows.Reverse();
+        for (var d = 0; d < rows.Count; d++)
         {
-            var layer = _doc.Layers[_doc.Layers.Count - 1 - d];
+            var layer = rows[d];
             var display = d;
             var active = layer == _doc.Active;
 
@@ -2518,7 +2898,7 @@ public sealed class EditorWindow : Window
 
             var label = new TextBlock
             {
-                Text = layer.IsBase ? L.F("{0} (캡처)", layer.Name) : layer.Name,
+                Text = layer.IsBase ? L.F("{0} (캡쳐)", layer.Name) : layer.Name,
                 Margin = new Thickness(4, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
@@ -2614,33 +2994,34 @@ public sealed class EditorWindow : Window
         if (from < 0 || at < 0 || at == from || at == from + 1) return;
 
         // 표시 순서(맨 위=0)의 from 을 at(앞) 로 옮긴다 → 목록(맨 아래=0) 위치로 환산
-        var n = _doc.Layers.Count;
+        var rows = ShownLayers();
+        rows.Reverse();
         var dest = at > from ? at - 1 : at;               // 표시 순서에서 빼낸 뒤의 최종 위치
-        _doc.MoveLayer(n - 1 - from, n - 1 - dest);
+        if (from >= rows.Count || dest >= rows.Count) return;
+        _doc.MoveLayer(_doc.Layers.IndexOf(rows[from]), _doc.Layers.IndexOf(rows[dest]));
         _input.Focus();
     }
 
     /// <summary>선택된 레이어를 한 칸 위(+1)·아래(-1)로 옮긴다. 목록 순서는 맨 아래가 0 이다. 격자 층과도 자리를 바꿀 수 있다.</summary>
     private void MoveActiveLayer(int dir)
     {
-        var layer = _doc.Active;
-        var from = _doc.Layers.IndexOf(layer);
-        if (from < 0) return;
-        var to = from + dir;
-        if (to < 0 || to >= _doc.Layers.Count) return;   // 끝이면 무시
-        _doc.MoveLayer(from, to);
+        var shown = ShownLayers();
+        var at = shown.IndexOf(_doc.Active) + dir;
+        if (!shown.Contains(_doc.Active) || at < 0 || at >= shown.Count) return;   // 끝이면 무시
+        _doc.MoveLayer(_doc.Layers.IndexOf(_doc.Active), _doc.Layers.IndexOf(shown[at]));
     }
 
     /// <summary>선택된 레이어를 한 칸 위(+1)·아래(-1)의 레이어로 바꾼다.</summary>
     private void SelectLayerStep(int dir)
     {
-        var i = _doc.Layers.IndexOf(_doc.Active) + dir;
+        var shown = ShownLayers();
+        var i = shown.IndexOf(_doc.Active) + dir;
         // 선택한 것이 있으면 그것도 함께 옮겨 간다. 격자 층에는 담을 수 없어 건너뛴다.
         var carry = _canvas.CanMoveSelectionToLayer;
-        while (carry && i >= 0 && i < _doc.Layers.Count && _doc.Layers[i].IsGrid) i += dir;
-        if (i < 0 || i >= _doc.Layers.Count) return;
-        if (carry && _canvas.MoveSelectionToLayer(_doc.Layers[i])) return;
-        ActivateLayer(_doc.Layers[i]);
+        while (carry && i >= 0 && i < shown.Count && shown[i].IsGrid) i += dir;
+        if (i < 0 || i >= shown.Count) return;
+        if (carry && _canvas.MoveSelectionToLayer(shown[i])) return;
+        ActivateLayer(shown[i]);
     }
 
     private ToolKind? _toolBeforeGrid;   // 격자 층에 들어가기 전에 쓰던 도구
@@ -2740,23 +3121,23 @@ public sealed class EditorWindow : Window
 
     private UIElement BuildStampNumberBox()
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) };
-        var prev = new Button { Content = IconOnly(PrevIcon), Width = 26, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 -1") };
-        var next = new Button { Content = IconOnly(NextIcon), Width = 26, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 +1") };
-        _stampBox.Width = 52;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+        var prev = new Button { Content = IconOnly(PrevIcon), Width = 26, Height = 22, MinHeight = 0, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 -1") };
+        var next = new Button { Content = IconOnly(NextIcon), Width = 26, Height = 22, MinHeight = 0, Padding = new Thickness(0), Focusable = false, ToolTip = L.T("다음 숫자 +1") };
         _stampBox.MinHeight = 0;   // 옆의 < > 단추와 같은 높이로 맞춘다
         _stampBox.SetBinding(FrameworkElement.HeightProperty, new System.Windows.Data.Binding("ActualHeight") { Source = prev });
         _stampBox.Padding = new Thickness(4, 0, 4, 0);
         _stampBox.TextAlignment = TextAlignment.Center;
         _stampBox.VerticalContentAlignment = VerticalAlignment.Center;
+        _stampBox.Width = 52;
         _stampBox.Margin = new Thickness(4, 0, 4, 0);
         _stampBox.ToolTip = L.T("마커에 찍을 다음 숫자. 칸 위에서 휠을 굴리거나 < > 로 바꾸고, 숫자를 직접 입력할 수도 있습니다.");
 
-        void Step(int d) => SetStampNumber((_canvas.StampValue >= 1 ? _canvas.StampValue : 0) + d);
+        void Step(int d) => SetStampNumber((ShownStamp >= 1 ? ShownStamp : 0) + d);
         prev.Click += (_, _) => { Step(-1); _input.Focus(); };
         next.Click += (_, _) => { Step(+1); _input.Focus(); };
         _stampBox.PreviewMouseWheel += (_, e) => { Step(e.Delta > 0 ? 1 : -1); e.Handled = true; };
-        _stampBox.GotKeyboardFocus += (_, _) => _stampBox.SelectAll();
+        _stampBox.GotKeyboardFocus += (_, _) => { _stampBoxTarget = _canvas.EditedStamp; _stampBox.SelectAll(); };
         _stampBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter) { CommitStampBox(); _input.Focus(); e.Handled = true; }
@@ -2770,15 +3151,36 @@ public sealed class EditorWindow : Window
         return row;
     }
 
+    private Item? _stampBoxTarget;   // 입력칸에 들어갈 때 편집 중이던 마커
+    private string _stampBoxShown = "";
+
+    /// <summary>마커 칸에 보일 값: 편집 중인 마커의 것, 없으면 다음에 찍을 것.</summary>
+    private int ShownStamp => _canvas.EditedStamp?.Stamp ?? _canvas.StampValue;
+
+    /// <summary>편집 중인 마커의 값을 바꾼다. 마커 도구로 방금 찍은 것이면 다음 값도 이어지게 한다 (숫자는 그다음 수).</summary>
+    private void ChangeStamp(Item marker, int value)
+    {
+        if (_canvas.IsJustStamped(marker)) _canvas.StampValue = value >= 1 ? value + 1 : value;
+        _canvas.SetStampOf(marker, value);
+        UpdateStampUi();
+    }
+
     private void SetStampNumber(int n)
     {
-        _canvas.StampValue = Math.Clamp(n, 1, 9999);
-        UpdateStampUi();
+        n = Math.Clamp(n, 1, 9999);
+        if (_canvas.EditedStamp is { } marker) ChangeStamp(marker, n);
+        else { _canvas.StampValue = n; UpdateStampUi(); }
     }
 
     private void CommitStampBox()
     {
-        if (int.TryParse(_stampBox.Text.Trim(), out var n) && n >= 1) SetStampNumber(n);
+        // 고치지 않고 벗어난 것은 아무 일도 아니다 (편집 중이던 마커의 번호가 다음 번호로 옮겨 붙지 않게).
+        if (_stampBox.Text != _stampBoxShown && int.TryParse(_stampBox.Text.Trim(), out var n) && n >= 1)
+        {
+            n = Math.Min(n, 9999);
+            if (_stampBoxTarget is { } marker) ChangeStamp(marker, n);   // 그새 편집이 끝났어도 들어갈 때의 마커를 바꾼다
+            else SetStampNumber(n);
+        }
         else UpdateStampUi();   // 숫자가 아니면 원래 값으로
     }
 
@@ -2786,8 +3188,9 @@ public sealed class EditorWindow : Window
 
     private void UpdateStampUi()
     {
-        var v = _canvas.StampValue;
-        _stampBox.Text = StampText(v);
+        var v = ShownStamp;
+        _stampBox.Text = _stampBoxShown = StampText(v);
+        foreach (var s in _stampButtons) s.Button.IsChecked = s.Value >= 1 ? v >= 1 : s.Value == v;
         _preview.InvalidateVisual();
     }
 

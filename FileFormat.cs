@@ -88,10 +88,12 @@ public static partial class FileFormat
         public string Kind { get; set; } = "";
         public uint Color { get; set; }
         public float Width { get; set; }
+        public float TextWidth { get; set; }
         public int Layer { get; set; }
         public int Stamp { get; set; }
         public uint Bg { get; set; }
         public bool Filled { get; set; }
+        public int Variant { get; set; }   // 둥근 네모·양방향 화살표
         public int? Cover { get; set; }
         public string? Text { get; set; }
         public string? Image { get; set; }   // 붙여넣은 그림: zip 안의 PNG 파일 이름
@@ -113,7 +115,7 @@ public static partial class FileFormat
         foreach (var i in items)
             doc.Items.Add(new Item
             {
-                Kind = i.Kind, Color = i.Color, Width = i.Width, Stamp = i.Stamp, Bg = i.Bg, Filled = i.Filled, Cover = i.Cover, Text = i.Text,
+                Kind = i.Kind, Color = i.Color, Width = i.Width, Stamp = i.Stamp, Bg = i.Bg, Filled = i.Filled, Cover = i.Cover, Text = i.Text, TextWidth = i.TextWidth, Variant = i.Variant,
                 Picture = i.Picture, Layer = doc.Layers[0], Pts = i.Pts.ToList(), Mask = i.Mask, Angle = i.Angle,
             });
         using var ms = new MemoryStream();
@@ -171,7 +173,9 @@ public static partial class FileFormat
                 Bg = i.Bg,
                 Filled = i.Filled,
                 Cover = i.Cover,
-                Text = i.Kind == ToolKind.Text ? i.Text : null,
+                Text = i.Kind == ToolKind.Text || i.HasLabel ? i.Text : null,
+                TextWidth = i.TextWidth,
+                Variant = i.Variant,
                 Image = picture >= 0 ? $"img{picture}.png" : null,
                 Angle = i.Angle,
                 Pts = i.Pts.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
@@ -259,6 +263,9 @@ public static partial class FileFormat
             doc.Layers = dto.Layers.Take(MaxLayers).Select(l => FromLayer(l, dto)).ToList();
             // 옛 파일(IsBase 표시가 없음)은 첫 층이 바탕이다.
             if (!doc.Layers.Any(l => l.IsBase)) doc.Layers[0].IsBase = true;
+            // 옛 기본 이름 "0번"은 지금 이름으로 보인다.
+            foreach (var l in doc.Layers)
+                if (l.IsBase && l.Name is "0번" or "Layer 0") l.Name = global::ESCaptureSketch.L.T("0층");
             doc.SetLayerCounter(doc.Layers.Count);
         }
         doc.Active = doc.Layers[Math.Clamp(dto.ActiveLayer, 0, doc.Layers.Count - 1)];
@@ -283,6 +290,8 @@ public static partial class FileFormat
                 Filled = d.Filled,
                 Cover = d.Cover is { } cover ? CoverMode.Normalize(cover) : CoverMode.Plain,   // 값이 없는 옛 파일은 흐림이었다
                 Text = Cut(d.Text, MaxTextChars),
+                TextWidth = float.IsFinite(d.TextWidth) ? Math.Clamp(d.TextWidth, 0f, 1000f) : 0f,
+                Variant = Math.Clamp(d.Variant, 0, 1),
                 Mask = ReadMask(d.Mask),
                 Angle = float.IsFinite(d.Angle) ? d.Angle % 360f : 0f,
             };

@@ -110,19 +110,15 @@ public static class Renderer
                     canvas.SaveLayer(layer);
                 }
                 paint.Color = item.Color.WithAlpha(255);
-                canvas.DrawPath(item.GetPath(), paint);
+                DrawShaft(canvas, item, paint);
 
                 if (item.Pts.Count >= 2)
                 {
-                    var (_, head) = Item.ArrowHead(item.Pts[0], item.Pts[^1], item.Width);
-                    if (head.Length == 3)
-                    {
-                        using var tri = new SKPath();
-                        tri.MoveTo(head[0]); tri.LineTo(head[1]); tri.LineTo(head[2]); tri.Close();
-                        paint.Style = SKPaintStyle.StrokeAndFill;
-                        paint.StrokeWidth = Math.Max(1f, item.Width * 0.4f);
-                        canvas.DrawPath(tri, paint);
-                    }
+                    var both = item.Variant == 1;
+                    paint.Style = SKPaintStyle.StrokeAndFill;
+                    paint.StrokeWidth = Math.Max(1f, item.Width * 0.4f);
+                    DrawHead(canvas, Item.ArrowHead(item.Pts[0], item.Pts[^1], item.Width, both).head, paint);
+                    if (both) DrawHead(canvas, Item.ArrowHead(item.Pts[^1], item.Pts[0], item.Width, true).head, paint);
                 }
                 if (faded) canvas.Restore();
                 break;
@@ -160,9 +156,65 @@ public static class Renderer
                 paint.StrokeCap = SKStrokeCap.Round;
                 paint.StrokeJoin = SKStrokeJoin.Round;
                 paint.Color = item.Color;
-                canvas.DrawPath(item.GetPath(), paint);
+                if (item.Kind == ToolKind.Line) DrawShaft(canvas, item, paint);
+                else canvas.DrawPath(item.GetPath(), paint);
                 break;
         }
+        if (item.HasLabel) DrawLabel(canvas, item, paint);
+    }
+
+    private static void DrawHead(SKCanvas canvas, SKPoint[] head, SKPaint paint)
+    {
+        if (head.Length != 3) return;
+        using var tri = new SKPath();
+        tri.MoveTo(head[0]); tri.LineTo(head[1]); tri.LineTo(head[2]); tri.Close();
+        canvas.DrawPath(tri, paint);
+    }
+
+    /// <summary>선·화살표의 몸통. 글자가 있으면 글자 자리를 비운다 (글자가 두 끝을 다 덮을 만큼 길면 비우지 않는다).</summary>
+    private static void DrawShaft(SKCanvas canvas, Item item, SKPaint paint)
+    {
+        if (item.HasLabel)
+        {
+            var gap = item.LabelRect();
+            var pad = Item.TextSize(item.LabelWidth) * 0.15f;
+            gap.Inflate(pad, 0);
+            var turn = item.LabelTurn;
+            var c = item.LabelCenter();
+            var a = Item.RotatePoint(item.Pts[0], c, -turn);
+            var b = Item.RotatePoint(item.Pts[^1], c, -turn);
+            if (!gap.Contains(a.X, a.Y) || !gap.Contains(b.X, b.Y))
+            {
+                canvas.Save();
+                if (turn == 0) canvas.ClipRect(gap, SKClipOperation.Difference);
+                else
+                {
+                    using var quad = new SKPath();
+                    quad.MoveTo(Item.RotatePoint(new SKPoint(gap.Left, gap.Top), c, turn));
+                    quad.LineTo(Item.RotatePoint(new SKPoint(gap.Right, gap.Top), c, turn));
+                    quad.LineTo(Item.RotatePoint(new SKPoint(gap.Right, gap.Bottom), c, turn));
+                    quad.LineTo(Item.RotatePoint(new SKPoint(gap.Left, gap.Bottom), c, turn));
+                    quad.Close();
+                    canvas.ClipPath(quad, SKClipOperation.Difference, true);
+                }
+                canvas.DrawPath(item.GetPath(), paint);
+                canvas.Restore();
+                return;
+            }
+        }
+        canvas.DrawPath(item.GetPath(), paint);
+    }
+
+    private static void DrawLabel(SKCanvas canvas, Item item, SKPaint paint)
+    {
+        using var font = new SKFont(Item.Face, Item.TextSize(item.LabelWidth)) { Edging = SKFontEdging.SubpixelAntialias };
+        paint.Style = SKPaintStyle.Fill;
+        paint.Color = item.Color;
+        canvas.Save();
+        if (item.LabelTurn != 0) { var c = item.LabelCenter(); canvas.RotateDegrees(item.LabelTurn, c.X, c.Y); }
+        foreach (var line in item.LabelLines())
+            TextRuns.Draw(canvas, line.Text, line.X, line.Top + font.Size, font, paint);
+        canvas.Restore();
     }
 
     /// <summary>기본 블러의 세기(σ): 굵기의 두 배 (기본 굵기 7 → 14). 3(굵기 1)~60. 아주 얇으면 큰 글자는 읽힐 수 있다.</summary>
@@ -175,7 +227,7 @@ public static class Renderer
         var px = Cover.PixelRect(item);
         if (px.Width < 1 || px.Height < 1) return;
 
-        if (item.Cover == CoverMode.Solid)
+        if (item.Cover == CoverMode.Solid || item.NoScreen || item.LiveBlur && !item.LiveReady)
         {
             paint.IsAntialias = false;
             paint.Style = SKPaintStyle.Fill;
@@ -240,7 +292,10 @@ public static class Renderer
     public static SKColor AutoStampFill(SKColor ink)
         => (ink.Red * 299 + ink.Green * 587 + ink.Blue * 114) / 1000 > 170 ? SKColors.Black : SKColors.White;
 
-    /// <summary>마커: 바탕색으로 채운 원 안에 현재색 숫자(또는 ? ! o x 별)와 현재색 테두리. 끌어서 놓으면 그쪽을 가리키는 꼬리가 붙는다.</summary>
+    /// <summary>
+    /// 마커: 그림자를 드리운 현재색 몸통 + 바탕색 안쪽 원 안에 현재색 숫자(또는 ? ! o x 별). 바탕색이 투명하면 안쪽 원은 뚫려 뒤가 보인다.
+    /// 끌어서 놓으면 그쪽을 가리키는 꼬리가 붙는다.
+    /// </summary>
     private static void DrawStamp(SKCanvas canvas, Item item, SKPaint paint)
     {
         var c = item.Pts[0];
@@ -265,18 +320,50 @@ public static class Renderer
             pin.Transform(m);
         }
 
-        // 안쪽 = 바탕색(자동이면 글자색에 맞춰 흰색·검정), 테두리와 글자 = 현재색.
+        // 몸통 = 현재색, 가장자리는 테두리 없이 그림자. 안쪽 원 = 바탕색(자동이면 글자색에 맞춰 흰색·검정).
+        var line = Math.Max(1.5f, r * 0.1f);
+        var inner = r * 0.72f;
+        var fill = item.Bg != 0 ? new SKColor(item.Bg) : AutoStampFill(item.Color);
+
+        canvas.Save();
+        if (fill.Alpha < 255)
+        {
+            // 바탕색이 비치는 색이면 몸통과 그림자를 안쪽 원 자리에 그리지 않아 뒤가 보인다.
+            using var hole = new SKPath();
+            hole.AddCircle(c.X, c.Y, inner);
+            canvas.ClipPath(hole, SKClipOperation.Difference, true);
+        }
+        using (var blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, r * 0.14f))
+        {
+            paint.MaskFilter = blur;
+            paint.Style = SKPaintStyle.Fill;
+            paint.Color = new SKColor(0, 0, 0, (byte)(110 * item.Color.Alpha / 255));
+            canvas.Save();
+            canvas.Translate(r * 0.05f, r * 0.12f);
+            canvas.DrawPath(pin, paint);
+            canvas.Restore();
+            paint.MaskFilter = null;
+        }
         paint.Style = SKPaintStyle.Fill;
-        paint.Color = item.Bg != 0 ? new SKColor(item.Bg) : AutoStampFill(item.Color);
-        canvas.DrawPath(pin, paint);
-        paint.Style = SKPaintStyle.Stroke;
-        paint.StrokeWidth = Math.Max(1.5f, r * 0.1f);
-        paint.StrokeJoin = SKStrokeJoin.Round;
         paint.Color = item.Color;
         canvas.DrawPath(pin, paint);
+        canvas.Restore();
+
+        paint.Style = SKPaintStyle.Fill;
+        paint.Color = fill;
+        canvas.DrawCircle(c, inner, paint);
+        paint.StrokeJoin = SKStrokeJoin.Round;
 
         canvas.Save();
         if (item.Angle != 0) canvas.RotateDegrees(item.Angle, c.X, c.Y);   // 안의 번호·기호는 회전 손잡이로 돌린 만큼 함께 돈다
+
+        // 안쪽 원의 테두리
+        paint.Style = SKPaintStyle.Stroke;
+        paint.StrokeWidth = line;
+        paint.Color = item.Color;
+        canvas.DrawCircle(c, inner, paint);
+
+        canvas.Scale(0.85f, 0.85f, c.X, c.Y);   // 번호·기호는 안쪽 원 크기에 맞춘다
         switch (item.Stamp)
         {
             case >= 1:
@@ -284,7 +371,8 @@ public static class Renderer
                 var text = item.Stamp.ToString();
                 var size = r * (text.Length switch { 1 => 1.25f, 2 => 1.0f, _ => 0.78f });
                 using var font = new SKFont(Item.Face, size) { Embolden = true };
-                paint.Style = SKPaintStyle.Fill;
+                paint.Style = SKPaintStyle.StrokeAndFill;   // 작아도 잘 읽히게 획을 더 굵게
+                paint.StrokeWidth = r * 0.07f;
                 canvas.DrawText(text, c.X, c.Y + size * 0.36f, SKTextAlign.Center, font, paint);
                 break;
             }
@@ -292,7 +380,8 @@ public static class Renderer
             {
                 var text = item.Stamp == 0 ? "?" : "!";
                 using var font = new SKFont(Item.Face, r * 1.3f) { Embolden = true };
-                paint.Style = SKPaintStyle.Fill;
+                paint.Style = SKPaintStyle.StrokeAndFill;   // 작아도 잘 읽히게 획을 더 굵게
+                paint.StrokeWidth = r * 0.07f;
                 canvas.DrawText(text, c.X, c.Y + r * 0.46f, SKTextAlign.Center, font, paint);
                 break;
             }
@@ -665,9 +754,9 @@ public static class Renderer
         }
         else
         {
-            SKRect? image = null;
-            if (doc.Background != null && doc.BaseLayer.Visible)
-                bounds = image = SKRect.Create(0, 0, doc.Background.Width, doc.Background.Height);
+            // 바탕 이미지(클립보드로 시작한 문서는 그 그림)가 결과의 크기를 정한다.
+            var image = doc.Background != null && !doc.BaseLayer.Visible ? null : doc.Frame;
+            bounds = image;
 
             foreach (var item in doc.Items)
             {

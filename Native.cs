@@ -20,6 +20,9 @@ public static class User32
 {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 
+    [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;   // 화면에는 보이고 캡처에는 빠진다 (Windows 10 2004 부터)
+
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
@@ -71,6 +74,7 @@ public static class Dwm
 
     public const int DWMWA_CLOAK = 13;   // 창을 화면과 캡처에서 잠깐 가린다
     public const int DWMWA_CLOAKED = 14;
+    public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 }
 

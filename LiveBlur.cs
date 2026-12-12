@@ -44,34 +44,70 @@ public static class LiveBlur
     }
 }
 
-/// <summary>칠판 하나가 쓰는 블러 창 모음. 필요한 만큼 만들어 두고 쓰지 않는 창은 숨긴다.</summary>
+/// <summary>
+/// 칠판 하나가 쓰는 블러 창 모음. 블러 하나에 창 하나를 붙여 따라가게 하고, 쓰지 않는 창은 숨겨 두었다 다시 쓴다.
+/// 창이 뜨고 사라지는 것과 칠판 그림이 바뀌는 것은 시점이 어긋나므로, 가린 것이 잠깐도 드러나지 않게
+/// 창이 자리 잡을 때까지 칠판은 단색을 그려 두고(Item.LiveReady), 창은 칠판이 바뀐 뒤에 늦게 걷는다.
+/// </summary>
 internal sealed class LiveBlurHost
 {
-    private readonly Window _owner;
-    private readonly List<LiveBlurWindow> _pool = new();
+    private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(300);
 
-    public LiveBlurHost(Window owner) { _owner = owner; }
+    private readonly Window _owner;
+    private readonly Action _redraw;
+    private readonly List<LiveBlurWindow> _all = new();
+    private readonly Stack<LiveBlurWindow> _free = new();
+    private readonly Dictionary<Item, LiveBlurWindow> _used = new();
+
+    public LiveBlurHost(Window owner, Action redraw) { _owner = owner; _redraw = redraw; }
 
     /// <summary>블러 창들의 핸들 (화면을 찍을 때 DWM 에서 가리기 위해).</summary>
-    public IEnumerable<IntPtr> Handles => _pool.Select(w => w.Handle).Where(h => h != IntPtr.Zero);
+    public IEnumerable<IntPtr> Handles => _all.Select(w => w.Handle).Where(h => h != IntPtr.Zero);
 
-    /// <summary>화면 픽셀 영역 목록에 맞춰 창을 놓는다.</summary>
-    public void Sync(IReadOnlyList<System.Drawing.Rectangle> rects, int mode)
+    /// <summary>블러 물체와 화면 픽셀 영역에 맞춰 창을 놓는다.</summary>
+    public void Sync(IReadOnlyList<(Item Item, System.Drawing.Rectangle Rect)> wanted, int mode)
     {
-        var n = 0;
-        foreach (var r in rects)
+        if (_used.Count > 0)
         {
-            if (r.Width < 2 || r.Height < 2) continue;
-            if (n == _pool.Count) _pool.Add(new LiveBlurWindow(_owner));
-            _pool[n++].Place(r, mode);
+            var keep = wanted.Select(w => w.Item).ToHashSet();
+            foreach (var item in _used.Keys.Where(i => !keep.Contains(i)).ToList())
+            {
+                var gone = _used[item];
+                _used.Remove(item);
+                item.LiveReady = false;
+                Later(() => { gone.HideBlur(); _free.Push(gone); });
+            }
         }
-        for (var i = n; i < _pool.Count; i++) _pool[i].HideBlur();
+        foreach (var (item, rect) in wanted)
+        {
+            if (_used.TryGetValue(item, out var window)) { window.Place(rect, mode); continue; }
+            if (!_free.TryPop(out window)) _all.Add(window = new LiveBlurWindow(_owner));
+            _used[item] = window;
+            window.Place(rect, mode);
+            if (item.LiveReady) continue;
+            var placed = window;
+            Later(() =>
+            {
+                if (!_used.TryGetValue(item, out var now) || now != placed) return;
+                item.LiveReady = true;
+                _redraw();
+            });
+        }
+    }
+
+    private static void Later(Action action)
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = Settle };
+        timer.Tick += (_, _) => { timer.Stop(); action(); };
+        timer.Start();
     }
 
     public void Close()
     {
-        foreach (var w in _pool) w.Close();
-        _pool.Clear();
+        foreach (var w in _all) w.Close();
+        _all.Clear();
+        _free.Clear();
+        _used.Clear();
     }
 }
 

@@ -33,6 +33,7 @@ public static class Cover
     /// <summary>
     /// 칠판에서 가리개의 범위를 정할 때(끌기 시작·놓기·옮기기) 부른다: 그 순간의 뒤 화면을 찍어 물체에 둔다.
     /// 칠판이 아니거나 가리개가 아니면 아무것도 하지 않는다.
+    /// 단색 상자도 찍어 둔다: 나중에 흐림으로 바꿀 때 다시 찍지 않아 바로 바뀐다.
     /// </summary>
     public static void Capture(Document doc, Item item)
     {
@@ -41,6 +42,7 @@ public static class Cover
         var now = doc.CaptureBehind();
         if (now == null) return;
         var o = doc.BackdropOrigin();
+        item.Snapshot?.Dispose();   // 옮길 때마다 화면 크기의 사본이 쌓이지 않게
         item.Snapshot = now;
         item.SnapshotAt = new SKPoint(MathF.Round(o.X), MathF.Round(o.Y));
         item.CoverKey = 0;
@@ -50,7 +52,9 @@ public static class Cover
     public static void Prepare(Document doc, Item item)
     {
         if (item.Kind == ToolKind.Blur) item.LiveBlur = !ForExport && doc.Chalkboard && item.Cover == CoverMode.Plain && LiveBlur.Mode != 0 && item.Angle == 0;
-        if (item.LiveBlur) { Reset(item); return; }
+        if (item.LiveBlur) { item.NoScreen = false; Reset(item); return; }
+        item.NoScreen = item.Kind == ToolKind.Blur && item.Cover == CoverMode.Plain && doc.Chalkboard
+            && item.Snapshot == null && (doc.Backdrop == null || doc.BackdropOrigin == null);
         if (item.Kind != ToolKind.Blur || item.Cover != CoverMode.Plain || item.Pts.Count < 2 || !doc.Chalkboard) return;
         if (item.Snapshot == null && (doc.Backdrop == null || doc.BackdropOrigin == null)) return;
 

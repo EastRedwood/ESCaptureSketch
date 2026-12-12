@@ -242,11 +242,8 @@ public static class EditOptions
 {
     public static bool ShapeEdit { get; set; } = true;
 
-    /// <summary>글자 입력 중 마우스 커서를 글자 아래 왼쪽으로 옮겨 글자를 가리지 않게 한다 (설정의 '글자 입력 중 커서 자동 보정').</summary>
-    public static bool TextCursorFollow { get; set; } = true;
-
-    /// <summary>레이저 모양: "Fixed"(적색·고정 굵기), "Color"(현재 색·고정 굵기), "ColorWidth"(현재 색·현재 굵기), "Rainbow"(무지개·고정 굵기), "RainbowWidth"(무지개·현재 굵기).</summary>
-    public static string LaserStyle { get; set; } = "Fixed";
+    /// <summary>편집 중인 글상자 안에서는 마우스 커서를 흐리게 한다 (설정의 '글상자 안 커서 반투명').</summary>
+    public static bool TextCursorFade { get; set; } = true;
 
 }
 
@@ -261,6 +258,13 @@ public sealed class Favorite
 
     /// <summary>바탕색 (0 = 자동).</summary>
     public uint BgColor { get; set; }
+
+    /// <summary>네모(1 = 모서리 둥근)·화살표(1 = 양방향) 도구함의 모양. 없으면 불러와도 모양을 바꾸지 않는다.</summary>
+    public int? Variant { get; set; }
+    /// <summary>네모·동그라미 도구함의 안쪽색(참 = 바탕색으로 채움), 블러 도구함은 방식(참 = 단색 상자). 없으면 바꾸지 않는다.</summary>
+    public bool? Fill { get; set; }
+    /// <summary>레이저 도구함의 색 ("Fixed"·"Color"·"Rainbow"). 없으면 바꾸지 않는다.</summary>
+    public string? Laser { get; set; }
 
     /// <summary>마커 도구함: 저장할 때의 다음에 찍힐 값 (1 이상 숫자, 0 이하는 ? ! o x ★). 없으면 불러와도 번호를 바꾸지 않는다.</summary>
     public int? Stamp { get; set; }
@@ -332,11 +336,11 @@ public sealed class AppSettings
     /// <summary>글자 편집 중 커서가 편집 상자 밖에 있을 때 글자 키를 누르면, 지금 글자를 확정하고 커서 위치에 새 글자를 시작한다 (기본 켬).</summary>
     public bool TextNewAtCursor { get; set; } = true;
 
-    /// <summary>글자 입력 중 커서 자동 보정: 글자를 쓰기 시작할 때와, 지우다 커서가 상자 밖에 남을 때 글자 왼쪽 아래로 옮긴다 (기본 켬).</summary>
+    /// <summary>글자 입력 중 커서 자동 보정: 글자를 지우다 커서가 상자 밖에 남으면 글자 왼쪽 아래로 옮긴다 (기본 켬).</summary>
     public bool TextCursorFollow { get; set; } = true;
 
-    /// <summary>레이저 포인터 모양 (EditOptions.LaserStyle 참고). 기본은 적색·고정 굵기.</summary>
-    public string LaserStyle { get; set; } = "Fixed";
+    /// <summary>글상자 안 커서 반투명 (기본 켬).</summary>
+    public bool TextCursorFade { get; set; } = true;
 
     /// <summary>글자·마커에 쓰는 글꼴 (Skia 가 아는 글꼴 이름).</summary>
     public string TextFont { get; set; } = "Malgun Gothic";
@@ -357,9 +361,6 @@ public sealed class AppSettings
 
     /// <summary>칠판의 블러(시험): 0 찍어 둠, 1 저강도 블러(실시간), 2 고강도 블러(실시간, 기본).</summary>
     public int ChalkLiveBlur { get; set; } = 2;
-
-    /// <summary>마지막으로 고른 격자 모양: 0 격자만, 1 행 번호·열 글자, 2 칸 좌표.</summary>
-    public int GridStyle { get; set; }
 
     /// <summary>JPG 저장 품질(50~100). 기본 95.</summary>
     public int JpgQuality { get; set; } = 95;
@@ -472,6 +473,7 @@ public sealed class AppSettings
         ["Copy"] = "Ctrl+C",
         ["Cut"] = "Ctrl+X",       // 선택(편집)한 물체만 잘라내기
         ["DeleteSelection"] = "Delete",   // 선택(편집)한 물체 지우기
+        ["Redraw"] = "Ctrl+Q",    // 선택(편집)한 물체를 맨 위에 다시 그리기
         ["Save"] = "Ctrl+S",
         ["SaveAs"] = "Alt+S",     // 새 파일 이름으로 저장
         ["AddLayer"] = "Ctrl+OemPlus",
@@ -532,7 +534,7 @@ public sealed class AppSettings
         ("Pen", L.T("볼펜")), ("Highlighter", L.T("형광펜")), ("Line", L.T("선")), ("Rect", L.T("네모")), ("Ellipse", L.T("동그라미")),
         ("Crop", L.T("화면 자르기")), ("Stamp", L.T("마커")), ("Arrow", L.T("화살표")), ("Laser", L.T("레이저 포인터")), ("Blur", L.T("블러")), ("Select", L.T("선택")),
         ("WidthUp", L.T("선 굵기 증가")), ("WidthDown", L.T("선 굵기 감소")), ("WidthReset", L.T("선 굵기를 기본값으로")),
-        ("Undo", L.T("이전")), ("Redo", L.T("다음")), ("Copy", L.T("복사")), ("Cut", L.T("선택한 것 잘라내기")), ("DeleteSelection", L.T("선택한 것 삭제")), ("Save", L.T("저장")), ("SaveAs", L.T("새로 저장")),
+        ("Undo", L.T("이전")), ("Redo", L.T("다음")), ("Copy", L.T("복사")), ("Cut", L.T("선택한 것 잘라내기")), ("DeleteSelection", L.T("선택한 것 삭제")), ("Redraw", L.T("선택한 것 맨 위에 다시 그리기")), ("Save", L.T("저장")), ("SaveAs", L.T("새로 저장")),
         ("AddLayer", L.T("레이어 추가")), ("LayerHide", L.T("선택한 레이어 숨기기/보이기")), ("LayerUp", L.T("선택한 레이어를 위로 이동")), ("LayerDown", L.T("선택한 레이어를 아래로 이동")), ("LayerSelUp", L.T("위 레이어 선택")), ("LayerSelDown", L.T("아래 레이어 선택")), ("Fit", L.T("화면 맞춤")), ("Grid", L.T("격자")), ("Open", L.T("열기")), ("Settings", L.T("설정 열기")), ("Paste", L.T("클립보드 이미지로 편집")), ("Close", L.T("창 닫기")), ("ColorKeys1", L.T("색 번호 선택 (팔레트 앞 9색)")), ("ColorKeys2", L.T("색 번호 선택 (검정부터 9색)")), ("ColorTarget", L.T("현재색·바탕색 선택 전환")),
         ("Pin", L.T("핀 (현재 번호 기억)")), ("End", L.T("끝단 (가장 높은 숫자로 이동)")),
         ("Pin1", L.T("핀 1번 시점으로 이동")), ("Pin2", L.T("핀 2번 시점으로 이동")), ("Pin3", L.T("핀 3번 시점으로 이동")), ("Pin4", L.T("핀 4번 시점으로 이동")), ("Pin5", L.T("핀 5번 시점으로 이동")),

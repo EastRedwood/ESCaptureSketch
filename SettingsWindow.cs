@@ -103,7 +103,7 @@ public sealed class SettingsWindow : Window
         _subtitle.SetResourceReference(TextBlock.ForegroundProperty, "SubFg");
 
         var nav = new StackPanel();
-        AddPage(nav, 0xE713, L.T("일반"), L.T("그리기·글자·격자·레이저"), BuildGeneralPage);
+        AddPage(nav, 0xE713, L.T("일반"), L.T("그리기·글자·격자"), BuildGeneralPage);
         AddPage(nav, 0xE7F4, L.T("화면"), L.T("테마·언어·화이트보드·전체 화면"), BuildScreenPage);
         AddPage(nav, 0xE722, L.T("캡쳐"), L.T("고속 편집·소리·파일 저장·알림"), BuildCapturePage);
         AddPage(nav, 0xE765, L.T("단축키"), L.T("칸을 클릭하고 원하는 키 조합을 누르십시오. 비우기: 오른쪽 ✕, 해당 칸 기본값: 우클릭."), BuildKeysPage);
@@ -252,20 +252,25 @@ public sealed class SettingsWindow : Window
               <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
                   <Border x:Name="Box" Background="Transparent" CornerRadius="6" Padding="10,8">
-                    <StackPanel Orientation="Horizontal">
-                      <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" Width="26" VerticalAlignment="Center"/>
-                      <ContentPresenter VerticalAlignment="Center"/>
-                    </StackPanel>
+                    <Grid>
+                      <Border x:Name="Bar" Width="3" Margin="-10,-4,0,-4" HorizontalAlignment="Left" CornerRadius="2" Background="{DynamicResource Accent}" Visibility="Collapsed"/>
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" Width="26" VerticalAlignment="Center"/>
+                        <ContentPresenter VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </Grid>
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
                       <Setter TargetName="Box" Property="Background" Value="{DynamicResource Track}"/>
                     </Trigger>
-                    <Trigger Property="IsChecked" Value="True">
-                      <Setter TargetName="Box" Property="Background" Value="{DynamicResource Selected}"/>
-                    </Trigger>
                     <Trigger Property="IsKeyboardFocused" Value="True">
                       <Setter TargetName="Box" Property="Background" Value="{DynamicResource Track}"/>
+                    </Trigger>
+                    <Trigger Property="IsChecked" Value="True">
+                      <Setter TargetName="Box" Property="Background" Value="{DynamicResource NavSel}"/>
+                      <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+                      <Setter Property="FontWeight" Value="SemiBold"/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -291,6 +296,7 @@ public sealed class SettingsWindow : Window
         Set("SubFg", 0x6B6B6B, 0xA6A6A6);
         Set("Track", 0xE6E6E6, 0x383838);
         Set("Selected", 0xFFFFFF, 0x4A4A4A);
+        Set("NavSel", 0xCDE2F8, 0x2E4560);   // 왼쪽 목록의 선택 항목: 연한 파란 바탕 + 왼쪽 막대
         Set("Accent", 0x2F7CD6, 0x3C96E0);
     }
 
@@ -602,8 +608,11 @@ public sealed class SettingsWindow : Window
         Switch(L.T("커서 위치에 새 글자 시작"), _settings.TextNewAtCursor, Def.TextNewAtCursor,
             L.T("글자 편집 중 커서가 상자 밖일 때 타이핑하면 커서 위치에 새 글자 시작"), v => _settings.TextNewAtCursor = v);
         Switch(L.T("글자 입력 중 커서 자동 보정"), _settings.TextCursorFollow, Def.TextCursorFollow,
-            L.T("• 글자를 쓰기 시작하면 마우스 커서를 글자 왼쪽 아래로 옮겨 글자를 가리지 않게 합니다.\n• 글자를 지워 커서가 상자 밖에 남으면 같은 자리(글자 왼쪽 아래)로 옮깁니다."),
-            v => { _settings.TextCursorFollow = v; EditOptions.TextCursorFollow = v; });
+            L.T("글자를 지워 커서가 상자 밖에 남으면 글자 왼쪽 아래로 옮깁니다."),
+            v => _settings.TextCursorFollow = v);
+        Switch(L.T("글상자 안 커서 반투명"), _settings.TextCursorFade, Def.TextCursorFade,
+            L.T("글자 편집 중 마우스 커서가 글상자 안에 있으면 흐리게 표시해 글자가 가려지지 않게 합니다."),
+            v => { _settings.TextCursorFade = v; EditOptions.TextCursorFade = v; });
         Range(L.T("굵기 기본값"), 1, 100, _settings.DefaultWidth, Def.DefaultWidth, v => $"{v:0} px",
             L.T("편집창의 \"굵기를 기본값으로\" 단추와 단축키가 되돌리는 선 굵기"), v => _settings.DefaultWidth = v);
 
@@ -615,7 +624,7 @@ public sealed class SettingsWindow : Window
         var font = new ComboBox { IsEditable = false, Width = 300, MaxDropDownHeight = 320, HorizontalAlignment = HorizontalAlignment.Left };
         foreach (var f in families) font.Items.Add(new ComboBoxItem { Content = f, FontFamily = new FontFamily(f) });
         font.SelectedIndex = families.IndexOf(_settings.TextFont);
-        var sample = new TextBlock { FontSize = 22, Margin = new Thickness(0, 10, 0, 0), Text = "가나다라 ABC abc 123 ?!" };
+        var sample = new TextBlock { FontSize = 22, Margin = new Thickness(0, 10, 0, 0), Text = L.English ? "ABC abc 123 ?!" : "가나다라 ABC abc 123 ?!" };
         void Sample() { try { sample.FontFamily = new FontFamily(_settings.TextFont); } catch { } }
         Sample();
         font.SelectionChanged += (_, _) =>
@@ -646,15 +655,6 @@ public sealed class SettingsWindow : Window
         Range(L.T("좌표 글자 크기"), 10, 36, _settings.GridLabelSize, Def.GridLabelSize, v => $"{v:0} px", "", v => { _settings.GridLabelSize = v; ApplyGrid(); });
         Switch(L.T("복사·저장에 격자 띠 포함"), _settings.GridExportBands, Def.GridExportBands,
             L.T("복사·저장에 격자의 행 번호·열 글자 띠도 포함"), v => { _settings.GridExportBands = v; GridOptions.Apply(_settings); });
-
-        Group(L.T("레이저"));
-        Segments(L.T("레이저 모양"), new[]
-            {
-                ("Fixed", L.T("고정색 · 고정 굵기")), ("Color", L.T("현재색 · 고정 굵기")), ("ColorWidth", L.T("현재색 · 현재 굵기")),
-                ("Rainbow", L.T("무지개 · 고정 굵기")), ("RainbowWidth", L.T("무지개 · 현재 굵기")),
-            }, _settings.LaserStyle, Def.LaserStyle,
-            L.T("고정색은 적색, 현재색은 고른 색, 무지개는 긋는 대로 색이 바뀝니다. 고정 굵기는 화면에서 늘 같은 굵기, 현재 굵기는 볼펜처럼 고른 굵기입니다."),
-            v => { _settings.LaserStyle = v; EditOptions.LaserStyle = v; }, vertical: true);
     }
 
     private void BuildStartPenGroup()

@@ -22,9 +22,11 @@ public sealed class ScreenShot : IDisposable
         Bounds = bounds;
     }
 
-    public static ScreenShot CaptureVirtualScreen()
+    public static ScreenShot CaptureVirtualScreen() => Capture(System.Windows.Forms.SystemInformation.VirtualScreen);
+
+    /// <summary>가상 화면 좌표계의 한 영역만 찍는다.</summary>
+    public static ScreenShot Capture(Rectangle bounds)
     {
-        var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
         var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
         try
         {
@@ -71,6 +73,13 @@ public sealed class ScreenShot : IDisposable
             return SKImage.FromPixelCopy(info, data.Scan0, data.Stride);
         }
         finally { _bitmap.UnlockBits(data); }
+    }
+
+    /// <summary>가상 화면 좌표계의 사각형을 GDI 그림으로 잘라낸다. 화면 밖으로 나간 부분은 잘린다.</summary>
+    public Bitmap? CropToBitmap(Rectangle virtualRect)
+    {
+        var local = ToLocal(virtualRect);
+        return local.Width <= 0 || local.Height <= 0 ? null : _bitmap.Clone(local, PixelFormat.Format32bppRgb);
     }
 
     public void Dispose() => _bitmap.Dispose();

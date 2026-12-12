@@ -46,7 +46,7 @@ public sealed class ColorPickerWindow : Window
     private readonly TextBox _hex = new(), _r = new(), _g = new(), _b = new(), _a = new();
     private readonly bool _withAlpha;   // 알파(불투명도) 칸은 알파가 쓰이는 색(선·바탕색)에만
     private byte _alpha = 255;
-    private readonly Slider _alphaBar = new() { Minimum = 0, Maximum = 255, Width = 252, SmallChange = 1, LargeChange = 16, IsSnapToTickEnabled = true, TickFrequency = 1, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+    private readonly Slider _alphaBar = new() { Minimum = 0, Maximum = 255, Width = 192, SmallChange = 1, LargeChange = 16, IsSnapToTickEnabled = true, TickFrequency = 1, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
     private readonly List<Border> _customSlots = new();
     private int _nextCustom;
 
@@ -175,6 +175,9 @@ public sealed class ColorPickerWindow : Window
             alphaRow.Children.Add(new TextBlock { Text = L.T("알파"), Width = 38, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold });
             alphaRow.Children.Add(_alphaBar);
             alphaRow.Children.Add(Setup(_a, 96));
+            var clear = new Button { Content = L.T("투명"), Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 3, 10, 3), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.T("알파를 0 (완전 투명)으로 합니다.") };
+            clear.Click += (_, _) => { _alpha = 0; Refresh(); };
+            alphaRow.Children.Add(clear);
             _alphaBar.ToolTip = _a.ToolTip = L.T("알파 (0~255): 불투명도. 255 는 불투명, 작을수록 투명합니다.");
             _alphaBar.ValueChanged += (_, e) => { if (_updating) return; _alpha = (byte)Math.Round(e.NewValue); Refresh(); };
             bottom.Children.Add(alphaRow);

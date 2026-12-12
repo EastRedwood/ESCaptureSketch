@@ -39,7 +39,13 @@ public static partial class FileFormat
         public int? WidthItem { get; set; }
         public float[]? Width { get; set; }          // [전, 후]
         public List<WidthDto>? Widths { get; set; }
+        public List<WidthDto>? TextWidths { get; set; }   // 도형 글자 크기값 변경
         public List<ColorDto>? Colors { get; set; }
+        public List<ColorDto>? Fills { get; set; }   // 안쪽 색(바탕색) 변경 (ColorDto 와 모양이 같다)
+        public List<WidthDto>? Variants { get; set; }   // 도형 모양 변경 (WidthDto 와 모양이 같다)
+        public List<WidthDto>? Stamps { get; set; }     // 마커의 번호·문양 변경 (WidthDto 와 모양이 같다)
+        public List<WidthDto>? Fillings { get; set; }   // 안쪽색 투명(0) ↔ 바탕색(1) 변경
+        public List<WidthDto>? Covers { get; set; }   // 가리기 방식 변경 (Item.Cover)
         public TextEditDto? TextEdit { get; set; }
         public List<LayerMoveDto>? LayerMoves { get; set; }
         public int? GridOriginLayer { get; set; }
@@ -90,6 +96,12 @@ public static partial class FileFormat
             It(c.WidthItem);
             foreach (var (i, _, _) in c.Widths) It(i);
             foreach (var (i, _, _) in c.Colors) It(i);
+            foreach (var (i, _, _) in c.TextWidths) It(i);
+            foreach (var (i, _, _) in c.Fills) It(i);
+            foreach (var (i, _, _) in c.Variants) It(i);
+            foreach (var (i, _, _) in c.Stamps) It(i);
+            foreach (var (i, _, _) in c.Fillings) It(i);
+            foreach (var (i, _, _) in c.Covers) It(i);
             if (c.TextEdit is { } t) It(t.item);
             foreach (var (i, from, to) in c.LayerMoves) { It(i); La(from); La(to); }
             foreach (var (l, _, _) in c.Grids) La(l);
@@ -136,7 +148,13 @@ public static partial class FileFormat
                 WidthItem = c.WidthItem == null ? null : I(c.WidthItem),
                 Width = c.WidthItem == null ? null : new[] { c.WidthBefore, c.WidthAfter },
                 Widths = c.Widths.Count == 0 ? null : c.Widths.Select(w => new WidthDto { Item = I(w.item), Before = w.before, After = w.after }).ToList(),
+                TextWidths = c.TextWidths.Count == 0 ? null : c.TextWidths.Select(w => new WidthDto { Item = I(w.item), Before = w.before, After = w.after }).ToList(),
                 Colors = c.Colors.Count == 0 ? null : c.Colors.Select(x => new ColorDto { Item = I(x.item), Before = (uint)x.before, After = (uint)x.after }).ToList(),
+                Fills = c.Fills.Count == 0 ? null : c.Fills.Select(x => new ColorDto { Item = I(x.item), Before = x.before, After = x.after }).ToList(),
+                Variants = c.Variants.Count == 0 ? null : c.Variants.Select(x => new WidthDto { Item = I(x.item), Before = x.before, After = x.after }).ToList(),
+                Stamps = c.Stamps.Count == 0 ? null : c.Stamps.Select(x => new WidthDto { Item = I(x.item), Before = x.before, After = x.after }).ToList(),
+                Fillings = c.Fillings.Count == 0 ? null : c.Fillings.Select(x => new WidthDto { Item = I(x.item), Before = x.before ? 1 : 0, After = x.after ? 1 : 0 }).ToList(),
+                Covers = c.Covers.Count == 0 ? null : c.Covers.Select(x => new WidthDto { Item = I(x.item), Before = x.before, After = x.after }).ToList(),
                 TextEdit = c.TextEdit is { } t ? new TextEditDto { Item = I(t.item), Before = S(t.before), After = S(t.after) } : null,
                 LayerMoves = c.LayerMoves.Count == 0 ? null : c.LayerMoves.Select(m => new LayerMoveDto { Item = I(m.item), Before = layerIndex[m.before], After = layerIndex[m.after] }).ToList(),
                 GridOriginLayer = L(c.GridOrigin?.layer),
@@ -197,7 +215,13 @@ public static partial class FileFormat
             foreach (var a in d.Angles ?? []) c.Angles.Add((I(a.Item), float.IsFinite(a.Before) ? a.Before % 360f : 0f, float.IsFinite(a.After) ? a.After % 360f : 0f));
             if (d.WidthItem is { } wi && d.Width is { Length: 2 } wv) { c.WidthItem = I(wi); c.WidthBefore = W(wv[0]); c.WidthAfter = W(wv[1]); }
             foreach (var w in d.Widths ?? []) c.Widths.Add((I(w.Item), W(w.Before), W(w.After)));
+            foreach (var w in d.TextWidths ?? []) c.TextWidths.Add((I(w.Item), W(w.Before), W(w.After)));
             foreach (var x in d.Colors ?? []) c.Colors.Add((I(x.Item), new SKColor(x.Before), new SKColor(x.After)));
+            foreach (var x in d.Fills ?? []) c.Fills.Add((I(x.Item), x.Before, x.After));
+            foreach (var x in d.Variants ?? []) c.Variants.Add((I(x.Item), x.Before == 1 ? 1 : 0, x.After == 1 ? 1 : 0));
+            foreach (var x in d.Stamps ?? []) c.Stamps.Add((I(x.Item), (int)Math.Clamp(x.Before, -4f, 1_000_000f), (int)Math.Clamp(x.After, -4f, 1_000_000f)));
+            foreach (var x in d.Fillings ?? []) c.Fillings.Add((I(x.Item), x.Before == 1, x.After == 1));
+            foreach (var x in d.Covers ?? []) c.Covers.Add((I(x.Item), CoverMode.Normalize((int)x.Before), CoverMode.Normalize((int)x.After)));
             if (d.TextEdit is { } t) c.TextEdit = (I(t.Item), S(t.Before), S(t.After));
             foreach (var m in d.LayerMoves ?? []) c.LayerMoves.Add((I(m.Item), L(m.Before), L(m.After)));
             if (d.GridOriginLayer is { } ol && d.GridOrigin is { Length: 4 } o) c.GridOrigin = (L(ol), new SKPoint(G(o[0]), G(o[1])), new SKPoint(G(o[2]), G(o[3])));

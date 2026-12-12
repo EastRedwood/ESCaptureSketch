@@ -18,10 +18,128 @@ public sealed class Item
     public float Width;
     public List<SKPoint> Pts = new();
 
-    /// <summary>글자 물체의 내용.</summary>
+    /// <summary>글자 물체의 내용. 선·화살표·네모·동그라미에서는 도형 안(선은 가운데)에 쓴 글자.</summary>
     public string Text = "";
 
-    /// <summary>시계 방향 회전 각도(도). 네모·동그라미·글자·붙여넣은 그림은 물체의 가운데(RotCenter)를 축으로 돌려 그리고, 선·볼펜은 점을 직접 돌린다. 마커는 점(위치·꼬리)도 돌리고 안의 번호·기호는 이 각도만큼 돈다.</summary>
+    /// <summary>도형 글자의 크기를 정하는 굵기값. 0 이면 외곽선 굵기(Width)를 따른다. 외곽선과 글자 크기를 따로 바꾸면 값이 생긴다.</summary>
+    public float TextWidth;
+
+    /// <summary>도형 글자의 크기 계산에 쓰는 굵기값.</summary>
+    public float LabelWidth => TextWidth > 0 ? TextWidth : Width;
+
+    /// <summary>외곽선 굵기를 바꾸기 직전: 이미 쓴 글자의 크기는 그대로 남게 한다.</summary>
+    public void KeepLabelSize() { if (CanLabel(Kind) && TextWidth <= 0) TextWidth = Width; }
+
+    /// <summary>안에 글자를 쓸 수 있는 도형인가.</summary>
+    public static bool CanLabel(ToolKind kind) => kind is ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse;
+
+    /// <summary>글자가 든 도형인가.</summary>
+    public bool HasLabel => Text.Length > 0 && CanLabel(Kind) && Pts.Count >= 2;
+
+    /// <summary>도형 글자의 한 줄: Start 는 Text 안의 시작 위치.</summary>
+    public readonly record struct LabelLine(int Start, string Text, float X, float Top, float Width);
+
+    private List<LabelLine>? _lines;
+    private (string, float, float, float, SKPoint, SKPoint, string) _linesKey;
+
+    /// <summary>
+    /// 도형 글자의 줄 배치 (항상 한 줄 이상). 네모·동그라미는 도형 폭에 맞춰 줄을 바꾸고, 선·화살표는 Enter 로만 바꾼다.
+    /// 줄 묶음은 도형(선은 두 끝)의 한가운데에 놓고 줄마다 가운데로 맞춘다.
+    /// </summary>
+    public List<LabelLine> LabelLines()
+    {
+        var key = (Text, Width, LabelWidth, TextAdjust, Pts[0], Pts[^1], FontName);
+        if (_lines != null && _linesKey.Equals(key)) return _lines;
+
+        using var font = new SKFont(Face, TextSize(LabelWidth));
+        var box = Box(Pts[0], Pts[^1]);
+        var max = Kind switch
+        {
+            ToolKind.Rect => box.Width - Width - font.Size * 0.4f,
+            ToolKind.Ellipse => (box.Width - Width) * 0.75f,   // 둥근 가장자리에 닿지 않게 좁게
+            _ => float.MaxValue,
+        };
+        max = Math.Max(max, font.Size * 1.5f);   // 아주 작은 도형에서도 한 글자씩 세로로 서지 않게
+
+        var raw = new List<(int Start, string Text)>();
+        var offset = 0;
+        foreach (var para in Text.Split('\n'))
+        {
+            Wrap(para, offset, max, font, raw);
+            offset += para.Length + 1;
+        }
+
+        var lh = font.Size * 1.25f;
+        var cx = box.MidX;
+        var top = box.MidY - lh * raw.Count / 2;
+        var lines = new List<LabelLine>(raw.Count);
+        for (var i = 0; i < raw.Count; i++)
+        {
+            var w = TextRuns.Measure(raw[i].Text.TrimEnd(), font);
+            lines.Add(new LabelLine(raw[i].Start, raw[i].Text, cx - w / 2, top + i * lh, w));
+        }
+        _linesKey = key;
+        return _lines = lines;
+    }
+
+    /// <summary>한 문단을 폭에 맞게 나눈다. 빈칸이 있으면 거기서, 없으면(긴 낱말·띄어쓰기 없는 글) 글자에서 끊는다.</summary>
+    private static void Wrap(string para, int offset, float max, SKFont font, List<(int, string)> to)
+    {
+        if (max == float.MaxValue || para.Length == 0) { to.Add((offset, para)); return; }
+
+        int start = 0, space = -1;   // space: 지금 줄의 마지막 빈칸 바로 뒤
+        var width = 0f;
+        var elements = System.Globalization.StringInfo.GetTextElementEnumerator(para);
+        while (elements.MoveNext())
+        {
+            var element = elements.GetTextElement();
+            var at = elements.ElementIndex;
+            var w = TextRuns.Measure(element, font);
+            if (element != " " && at > start && width + w > max)
+            {
+                var cut = space > start ? space : at;
+                to.Add((offset + start, para[start..cut]));
+                start = cut;
+                width = TextRuns.Measure(para[start..at], font);
+            }
+            width += w;
+            if (element == " ") space = at + 1;
+        }
+        to.Add((offset + start, para[start..]));
+    }
+
+    /// <summary>도형 글자가 차지하는 영역 (돌리기 전).</summary>
+    public SKRect LabelRect()
+    {
+        var lines = LabelLines();
+        var lh = TextSize(LabelWidth) * 1.25f;
+        var cx = lines[0].X + lines[0].Width / 2;
+        var w = 4f;
+        foreach (var l in lines) w = Math.Max(w, l.Width);
+        return new SKRect(cx - w / 2 - 1, lines[0].Top, cx + w / 2 + 1, lines[0].Top + lh * lines.Count);
+    }
+
+    /// <summary>선·화살표의 글자가 따로 돌아간 각도 (선은 점을 직접 돌리므로 글자만 이만큼 돌린다). 네모·동그라미는 물체째 돌아가므로 0.</summary>
+    public float LabelTurn => Kind is ToolKind.Line or ToolKind.Arrow ? Angle : 0f;
+
+    /// <summary>글자가 놓이는 가운데.</summary>
+    public SKPoint LabelCenter() { var b = Box(Pts[0], Pts[^1]); return new SKPoint(b.MidX, b.MidY); }
+
+    /// <summary>돌아간 글자까지 감싸는 상자.</summary>
+    private SKRect LabelBounds()
+    {
+        var r = LabelRect();
+        if (LabelTurn == 0) return r;
+        var rad = LabelTurn * MathF.PI / 180f;
+        var cos = MathF.Abs(MathF.Cos(rad)); var sin = MathF.Abs(MathF.Sin(rad));
+        var hw = (r.Width * cos + r.Height * sin) / 2; var hh = (r.Width * sin + r.Height * cos) / 2;
+        return new SKRect(r.MidX - hw, r.MidY - hh, r.MidX + hw, r.MidY + hh);
+    }
+
+    /// <summary>입력 중인 것의 편집 상자: 글자는 글자 영역, 도형은 글자까지 포함한 도형 영역.</summary>
+    public SKRect EditBounds() => CanLabel(Kind) ? Bounds() : TextBounds();
+
+    /// <summary>시계 방향 회전 각도(도). 네모·동그라미·글자·붙여넣은 그림은 물체의 가운데(RotCenter)를 축으로 돌려 그리고, 선·볼펜은 점을 직접 돌린다. 마커는 점(위치·꼬리)도 돌리고 안의 번호·기호는 이 각도만큼 돈다. 선·화살표도 점을 돌리며 안의 글자는 이 각도만큼 돈다.</summary>
     public float Angle;
 
     /// <summary>각도(Angle)로 돌아가는 종류인가.</summary>
@@ -90,6 +208,8 @@ public sealed class Item
     public int Cover = CoverMode.Plain;
 
     /// <summary>칠판의 흐림을 덮을 그림과 그것을 만든 조건 (Cover.Prepare 가 관리, 저장하지 않는다).</summary>
+    public bool NoScreen;   // 칠판의 흐림인데 밑에 깔 화면이 없다: 드러나지 않게 단색으로 그린다
+    public bool LiveReady;  // 실시간 블러 창이 자리 잡았다: 그 전에는 단색으로 그려 둔다
     public SKImage? CoverImage;
     /// <summary>이번 그리기에서는 시스템 블러 창이 흐림을 맡는다 (칠판 시험 기능, 저장하지 않는다).</summary>
     public bool LiveBlur;
@@ -105,8 +225,14 @@ public sealed class Item
     /// <summary>바탕색(마커·채운 도형의 안쪽 색). 0 이면 자동(Renderer.AutoStampFill). 글자·테두리는 Color.</summary>
     public uint Bg;
 
-    /// <summary>네모·동그라미의 안쪽을 바탕색으로 채웠는가 (Ctrl 을 누르고 그린 것).</summary>
+    /// <summary>네모·동그라미의 안쪽을 바탕색으로 채웠는가 (옵션 상자의 안쪽색).</summary>
     public bool Filled;
+
+    /// <summary>도구의 모양 선택: 네모는 1 = 모서리 둥근, 화살표는 1 = 양방향. 0 = 기본.</summary>
+    public int Variant;
+
+    /// <summary>둥근 네모의 모서리 반지름: 굵기에 비례하되 작은 네모에서는 짧은 변의 30% 까지.</summary>
+    private float Corner(SKRect box) => Math.Min(Math.Max(24f, Width * 3f), Math.Min(box.Width, box.Height) * 0.3f);
 
     /// <summary>속한 레이어 번호 (0 = 캡처 이미지 층).</summary>
     public Layer? Layer;
@@ -184,7 +310,12 @@ public sealed class Item
                 break;
             case ToolKind.Rect:
             case ToolKind.Blur:
-                if (Pts.Count >= 2) p.AddRect(Box(Pts[0], Pts[^1]));
+                if (Pts.Count >= 2)
+                {
+                    var box = Box(Pts[0], Pts[^1]);
+                    if (Kind == ToolKind.Rect && Variant == 1) { var radius = Corner(box); p.AddRoundRect(box, radius, radius); }
+                    else p.AddRect(box);
+                }
                 break;
             case ToolKind.Ellipse:
                 if (Pts.Count >= 2) p.AddOval(Box(Pts[0], Pts[^1]));
@@ -194,8 +325,9 @@ public sealed class Item
                 {
                     var a = Pts[0];
                     var b = Pts[^1];
-                    var (shaftEnd, _) = ArrowHead(a, b, Width);
-                    p.MoveTo(a);
+                    var both = Variant == 1;
+                    var (shaftEnd, _) = ArrowHead(a, b, Width, both);
+                    p.MoveTo(both ? ArrowHead(b, a, Width, true).shaftEnd : a);
                     p.LineTo(shaftEnd);
                     // 머리는 채운 삼각형이라 별도 경로로 둔다 (Render 에서 처리).
                 }
@@ -224,7 +356,7 @@ public sealed class Item
         p.LineTo(pts[^1]);
     }
 
-    public static (SKPoint shaftEnd, SKPoint[] head) ArrowHead(SKPoint a, SKPoint b, float width)
+    public static (SKPoint shaftEnd, SKPoint[] head) ArrowHead(SKPoint a, SKPoint b, float width, bool both = false)
     {
         var dx = b.X - a.X;
         var dy = b.Y - a.Y;
@@ -233,7 +365,7 @@ public sealed class Item
 
         var ux = dx / len;
         var uy = dy / len;
-        var headLen = Math.Min(Math.Max(width * 4.5f, 14f), len);
+        var headLen = Math.Min(Math.Max(width * 4.5f, 14f), both ? len / 2 : len);   // 양방향은 두 머리가 겹치지 않게
         var half = headLen * 0.5f;
 
         var baseX = b.X - ux * headLen;
@@ -293,7 +425,7 @@ public sealed class Item
             var rr = StampRadius(Width) * 2.6f;
             return new SKRect(Pts[0].X - rr, Pts[0].Y - rr, Pts[0].X + rr, Pts[0].Y + rr);
         }
-        if (_hasBounds && _boundsCount == Pts.Count && _boundsWidth == Width) return _bounds;
+        if (_hasBounds && _boundsCount == Pts.Count && _boundsWidth == Width) return WithLabel(_bounds);
 
         float l = Pts[0].X, t = Pts[0].Y, rr2 = l, b = t;
         foreach (var p in Pts) { if (p.X < l) l = p.X; else if (p.X > rr2) rr2 = p.X; if (p.Y < t) t = p.Y; else if (p.Y > b) b = p.Y; }
@@ -304,8 +436,11 @@ public sealed class Item
         if (Kind == ToolKind.Blur) pad = 0;   // 블러의 굵기는 흐림 세기일 뿐 영역(편집 상자)을 넓히지 않는다
         r.Inflate(pad, pad);
         _bounds = r; _hasBounds = true; _boundsCount = Pts.Count; _boundsWidth = Width;
-        return r;
+        return WithLabel(r);
     }
+
+    /// <summary>도형 밖으로 넘친 글자까지 (글자는 도형 가운데에 있어 중심은 그대로다).</summary>
+    private SKRect WithLabel(SKRect r) => HasLabel ? SKRect.Union(r, LabelBounds()) : r;
 
     /// <summary>글자가 차지하는 영역 (월드 좌표).</summary>
     public SKRect TextBounds()
@@ -321,7 +456,17 @@ public sealed class Item
     /// <summary>글자 입력 중 편집선(캐럿)의 영역: 마지막 줄 끝, 글자 크기만큼의 높이.</summary>
     public SKRect CaretRect(float thickness, string? prefix = null)
     {
-        using var font = new SKFont(Face, TextSize(Width));
+        using var font = new SKFont(Face, TextSize(CanLabel(Kind) ? LabelWidth : Width));
+        if (CanLabel(Kind))
+        {
+            var rows = LabelLines();
+            var at = Math.Min((prefix ?? Text).Length, Text.Length);
+            var row = rows[0];
+            foreach (var r in rows) if (r.Start <= at) row = r;
+            var cx = row.X + TextRuns.Measure(row.Text[..Math.Min(at - row.Start, row.Text.Length)], font) + 1f;
+            var line = row.Top + font.Size;
+            return new SKRect(cx, line - font.Size * 0.78f, cx + thickness, line + font.Size * 0.10f);
+        }
         var lines = (prefix ?? Text).Replace("\r", "").Split('\n');   // prefix: 실제 입력 위치 앞까지의 글자
         var lh = font.Size * 1.25f;
         var x = Pts[0].X + TextRuns.Measure(lines[^1], font) + 1f;
@@ -333,7 +478,21 @@ public sealed class Item
     /// <summary>범위 선택 띠: 앞·뒤 경계까지의 글자로 줄과 x 위치를 구해 줄마다 사각형을 만든다.</summary>
     public List<SKRect> SelectionRects(string startPrefix, string endPrefix)
     {
-        using var font = new SKFont(Face, TextSize(Width));
+        using var font = new SKFont(Face, TextSize(CanLabel(Kind) ? LabelWidth : Width));
+        if (CanLabel(Kind))
+        {
+            var bands = new List<SKRect>();
+            foreach (var r in LabelLines())
+            {
+                var i0 = Math.Clamp(startPrefix.Length - r.Start, 0, r.Text.Length);
+                var i1 = Math.Clamp(endPrefix.Length - r.Start, 0, r.Text.Length);
+                if (i1 <= i0) continue;
+                var line = r.Top + font.Size;
+                bands.Add(new SKRect(r.X + TextRuns.Measure(r.Text[..i0], font), line - font.Size * 0.78f,
+                    r.X + TextRuns.Measure(r.Text[..i1], font), line + font.Size * 0.10f));
+            }
+            return bands;
+        }
         var lines = Text.Replace("\r", "").Split('\n');
         var lh = font.Size * 1.25f;
         var a = startPrefix.Split('\n'); var b = endPrefix.Split('\n');
@@ -358,6 +517,22 @@ public sealed class Item
 
         switch (Kind)
         {
+            case ToolKind.Rect when Pts.Count >= 2 && Variant == 1:
+            {
+                var r = Box(Pts[0], Pts[^1]);
+                var c = Corner(r);
+                var pts = new List<SKPoint>(37);
+                // 네 모서리의 사분원을 차례로 잇는다 (오른쪽 위부터 시계 방향).
+                foreach (var (cx, cy, from) in new[] { (r.Right - c, r.Top + c, -90f), (r.Right - c, r.Bottom - c, 0f), (r.Left + c, r.Bottom - c, 90f), (r.Left + c, r.Top + c, 180f) })
+                    for (var i = 0; i <= 8; i++)
+                    {
+                        var t = (from + i * 90f / 8) * MathF.PI / 180f;
+                        pts.Add(new SKPoint(cx + c * MathF.Cos(t), cy + c * MathF.Sin(t)));
+                    }
+                pts.Add(pts[0]);
+                _hit = pts.ToArray();
+                break;
+            }
             case ToolKind.Rect when Pts.Count >= 2:
             {
                 var r = Box(Pts[0], Pts[^1]);
@@ -404,6 +579,13 @@ public sealed class Item
             var tb = TextBounds();
             tb.Inflate(radius, radius);
             return tb.Contains(p.X, p.Y);
+        }
+        if (HasLabel)   // 도형 안의 글자를 건드려도 그 도형이다
+        {
+            var lb = LabelRect();
+            lb.Inflate(radius, radius);
+            var q = LabelTurn == 0 ? p : RotatePoint(p, LabelCenter(), -LabelTurn);
+            if (lb.Contains(q.X, q.Y)) return true;
         }
         if (Kind == ToolKind.Blur && Pts.Count >= 2)
         {
@@ -507,6 +689,20 @@ public sealed class Command
     /// <summary>편집 중이거나 선택한 물체의 색 변경: 물체와 바뀌기 전·후의 색.</summary>
     public List<(Item item, SKColor before, SKColor after)> Colors = new();
 
+    /// <summary>도형 글자 크기값(Item.TextWidth) 변경.</summary>
+    public List<(Item item, float before, float after)> TextWidths = new();
+    /// <summary>편집 중이거나 선택한 채운 도형·마커의 안쪽 색(Item.Bg, 0 = 자동) 변경.</summary>
+    public List<(Item item, uint before, uint after)> Fills = new();
+
+    /// <summary>도형의 모양(Item.Variant) 변경.</summary>
+    public List<(Item item, int before, int after)> Variants = new();
+    /// <summary>마커의 번호·문양(Item.Stamp) 변경.</summary>
+    public List<(Item item, int before, int after)> Stamps = new();
+    /// <summary>안쪽색 투명 ↔ 바탕색(Item.Filled) 변경.</summary>
+    public List<(Item item, bool before, bool after)> Fillings = new();
+    /// <summary>가리기 방식(Item.Cover: 흐림 ↔ 단색) 변경.</summary>
+    public List<(Item item, int before, int after)> Covers = new();
+
     /// <summary>선택한 물체를 다른 층으로 옮긴 것. 전후의 선택된 층은 ActiveBefore·After.</summary>
     public List<(Item item, Layer before, Layer after)> LayerMoves = new();
 
@@ -568,10 +764,10 @@ public sealed class Document : IDisposable
     public List<Item> Items = new();
 
     /// <summary>
-    /// 레이어 목록. 0번은 캡처 이미지(또는 빈 바탕)이고 그 위로 +로 쌓는다.
+    /// 레이어 목록. 0층은 캡처 이미지(바탕) 자리이고 그 위로 +로 쌓는다. 이미지가 없는 문서에서는 목록에 보이지 않는다 (ShowsBase).
     /// 목록 순서가 그리는 순서다: 앞(0)이 맨 아래, 뒤쪽일수록 위에 그려진다.
     /// </summary>
-    public List<Layer> Layers = new() { new Layer { Name = L.T("0번"), IsBase = true } };
+    public List<Layer> Layers = new() { new Layer { Name = L.T("0층"), IsBase = true } };
 
     /// <summary>지금 그리는 층. 선택·편집·지우기는 이 층의 물체만 한다.</summary>
     public Layer Active
@@ -602,9 +798,26 @@ public sealed class Document : IDisposable
         return grid;
     }
 
+    /// <summary>0층에 담긴 것이 있는 문서인가: 바탕 이미지, 클립보드로 연 이미지, 또는 그 층의 물체.</summary>
+    private bool BaseUsed => Background != null || FromClipboard || Items.Any(i => i.Layer is { IsBase: true });
+
+    /// <summary>레이어 목록에 0층을 보일 것인가. 화이트보드·칠판처럼 이미지가 없으면 숨긴다.</summary>
+    public bool ShowsBase => BaseUsed || Active.IsBase;
+
+    /// <summary>그림을 그릴 수 있고 목록에 보이는 층인가.</summary>
+    private bool Drawable(Layer l) => !l.IsGrid && (!l.IsBase || BaseUsed);
+
+    /// <summary>화이트보드·칠판: 0층이 아니라 1층에서 시작한다 (처음 만든 층은 실행 취소 기록에 남기지 않는다).</summary>
+    public Document StartOnNewLayer()
+    {
+        AddLayer();
+        ResetHistory();
+        return this;
+    }
+
     /// <summary>층 바로 아래(없으면 위)의 그림 층. 격자 층 대신 그릴 곳을 고를 때 쓴다.</summary>
     public Layer DrawableNear(int index)
-        => Layers.Take(Math.Max(0, index)).LastOrDefault(l => !l.IsGrid) ?? Layers.Skip(Math.Max(0, index)).FirstOrDefault(l => !l.IsGrid) ?? BaseLayer;
+        => Layers.Take(Math.Max(0, index)).LastOrDefault(Drawable) ?? Layers.Skip(Math.Max(0, index)).FirstOrDefault(Drawable) ?? BaseLayer;
 
     /// <summary>격자 층을 지운다 (지우개). 격자에는 그림이 없어 이전/다음으로 되돌릴 수 있다.</summary>
     public void RemoveGridLayer(Layer grid)
@@ -644,7 +857,7 @@ public sealed class Document : IDisposable
         {
             h.Add(it.Kind); h.Add(it.Color); h.Add(it.Width); h.Add(it.Text); h.Add(it.Picture); h.Add(it.Cover); h.Add(it.Stamp); h.Add(it.Bg); h.Add(it.Filled);
             h.Add(it.Layer == null ? -1 : Layers.IndexOf(it.Layer));
-            h.Add(it.Mask); h.Add(it.Angle);
+            h.Add(it.Mask); h.Add(it.Angle); h.Add(it.TextWidth); h.Add(it.Variant);
             h.Add(it.Pts.Count);
             foreach (var p in it.Pts) { h.Add(p.X); h.Add(p.Y); }
         }
@@ -662,6 +875,37 @@ public sealed class Document : IDisposable
         d.AddLayer();
         d.ResetHistory();   // 처음에 자동으로 만든 1층은 사용자가 한 일이 아니므로 기록에 남기지 않는다
         return d;
+    }
+
+    /// <summary>
+    /// 클립보드 이미지로 시작하는 문서: 바탕이 아니라 옮기고 크기를 바꿀 수 있는 그림 물체로 0층에 놓고 1층을 골라 둔다 (왼쪽 위가 0,0).
+    /// 처음 놓는 것은 실행 취소 기록에 남기지 않는다.
+    /// </summary>
+    public static Document WithPastedImage(SKImage image)
+    {
+        var d = new Document { FromClipboard = true };
+        var item = new Item { Kind = ToolKind.Image, Layer = d.BaseLayer, Picture = image };
+        item.Pts.Add(new SKPoint(0, 0));
+        item.Pts.Add(new SKPoint(image.Width, image.Height));
+        d.Items.Add(item);
+        return d.StartOnNewLayer();
+    }
+
+    /// <summary>
+    /// 결과 이미지와 화면 맞춤의 기준 영역: 바탕 이미지. 클립보드로 시작한 문서는 바탕 대신 첫 번째 그림(돌리지 않은 것). 없으면 null.
+    /// </summary>
+    public SKRect? Frame
+    {
+        get
+        {
+            if (Background != null) return SKRect.Create(0, 0, Background.Width, Background.Height);
+            if (!FromClipboard) return null;
+            // 0층의 그림을 먼저 본다: 다시 그리기(순서 바꾸기)를 해도 나중에 붙인 다른 층의 그림이 틀이 되지 않게.
+            foreach (var i in Items.OrderBy(i => i.Layer is { IsBase: true } ? 0 : 1))
+                if (i.Kind == ToolKind.Image && i.Angle == 0 && i.Layer is not { Visible: false } && i.Pts.Count >= 2)
+                    return i.Bounds();
+            return null;
+        }
     }
 
     public Layer AddLayer()
@@ -701,7 +945,9 @@ public sealed class Document : IDisposable
         Layers.Remove(layer);
         // 이 층을 거쳐 옮긴 기록은 뺀다 (되돌리면 지워진 층으로 가서 보이지 않게 된다).
         foreach (var c in _history) c.LayerMoves.RemoveAll(m => m.before == layer || m.after == layer);
-        if (Active == layer) Active = Layers.LastOrDefault(l => !l.IsGrid) ?? BaseLayer;
+        // 그릴 층이 하나도 남지 않으면 (0층을 숨기는 화이트보드 등) 빈 층을 새로 둔다.
+        if (!Layers.Any(Drawable)) Layers.Add(new Layer { Name = L.F("{0}층", _layerCounter++) });
+        if (Active == layer) Active = Layers.LastOrDefault(Drawable) ?? BaseLayer;
 
         // 지운 층을 추가했던 기록은 되살릴 수 없으니 기록에서 뺀다 (지워진 층이 다시 나타나지 않게).
         for (var i = _history.Count - 1; i >= 0; i--)
@@ -775,7 +1021,7 @@ public sealed class Document : IDisposable
     internal static void Apply(Item item, TextState s)
     {
         item.Text = s.Text; item.Width = s.Width; item.Color = s.Color; item.Mask = s.Mask;
-        if (item.Pts.Count > 0) item.Pts[0] = s.Pos;
+        if (item.Pts.Count > 0 && !Item.CanLabel(item.Kind)) item.Pts[0] = s.Pos;   // 도형의 위치는 점 변경(Edits) 기록이 맡는다
         item.Invalidate();
     }
 
@@ -805,11 +1051,17 @@ public sealed class Document : IDisposable
         }
         foreach (var (item, before, _) in cmd.Edits) { item.Pts = before.ToList(); item.Invalidate(); }
         foreach (var (item, before, _) in cmd.Angles) item.Angle = before;
+        foreach (var (item, before, _) in cmd.TextWidths) { item.TextWidth = before; item.Invalidate(); }
         foreach (var (item, before, _) in cmd.Masks) item.Mask = before;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthBefore; cmd.WidthItem.Invalidate(); }
         foreach (var (item, before, _) in cmd.Widths) { item.Width = before; item.Invalidate(); }
         if (cmd.TextEdit is { } tu) Apply(tu.item, tu.before);
         foreach (var (item, before, _) in cmd.Colors) item.Color = before;
+        foreach (var (item, before, _) in cmd.Fills) item.Bg = before;
+        foreach (var (item, before, _) in cmd.Variants) { item.Variant = before; item.Invalidate(); }
+        foreach (var (item, before, _) in cmd.Stamps) { item.Stamp = before; item.Invalidate(); }
+        foreach (var (item, before, _) in cmd.Fillings) { item.Filled = before; item.Invalidate(); }
+        foreach (var (item, before, _) in cmd.Covers) { item.Cover = before; item.Invalidate(); }
         foreach (var (item, before, _) in cmd.LayerMoves) item.Layer = before;
         if (cmd.LayerMoves.Count > 0 && cmd.ActiveBefore != null && Layers.Contains(cmd.ActiveBefore)) Active = cmd.ActiveBefore;
         if (cmd.LayerAdded != null)
@@ -849,11 +1101,17 @@ public sealed class Document : IDisposable
         }
         foreach (var (item, _, after) in cmd.Edits) { item.Pts = after.ToList(); item.Invalidate(); }
         foreach (var (item, _, after) in cmd.Angles) item.Angle = after;
+        foreach (var (item, _, after) in cmd.TextWidths) { item.TextWidth = after; item.Invalidate(); }
         foreach (var (item, _, after) in cmd.Masks) item.Mask = after;
         if (cmd.WidthItem != null) { cmd.WidthItem.Width = cmd.WidthAfter; cmd.WidthItem.Invalidate(); }
         foreach (var (item, _, after) in cmd.Widths) { item.Width = after; item.Invalidate(); }
         if (cmd.TextEdit is { } tr) Apply(tr.item, tr.after);
         foreach (var (item, _, after) in cmd.Colors) item.Color = after;
+        foreach (var (item, _, after) in cmd.Fills) item.Bg = after;
+        foreach (var (item, _, after) in cmd.Variants) { item.Variant = after; item.Invalidate(); }
+        foreach (var (item, _, after) in cmd.Stamps) { item.Stamp = after; item.Invalidate(); }
+        foreach (var (item, _, after) in cmd.Fillings) { item.Filled = after; item.Invalidate(); }
+        foreach (var (item, _, after) in cmd.Covers) { item.Cover = after; item.Invalidate(); }
         foreach (var (item, _, after) in cmd.LayerMoves) item.Layer = after;
         if (cmd.LayerMoves.Count > 0 && cmd.ActiveAfter != null && Layers.Contains(cmd.ActiveAfter)) Active = cmd.ActiveAfter;
         if (cmd.LayerAdded != null)
@@ -944,6 +1202,37 @@ public sealed class Document : IDisposable
             ShiftItems(cmd.Shift.X, cmd.Shift.Y);
             Background = cmd.BgNew;
         }
+        Push(cmd);
+        return true;
+    }
+
+    /// <summary>
+    /// 자르기의 '닿은 대상' 방식: 현재 레이어에서 area 의 테두리에 걸친 물체만 area 밖의 부분을 잘라낸다.
+    /// 완전히 안이나 밖에 있는 물체, 다른 레이어, 바탕 이미지는 그대로 둔다. 바꾼 것이 없으면 false.
+    /// </summary>
+    public bool TrimTo(SKRectI r)
+    {
+        var layer = Active;
+        if (!layer.Visible) return false;
+        var area = SKRect.Create(r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height));
+        var cmd = new Command();
+
+        foreach (var item in Items)
+        {
+            if (item.Layer != layer || item.Pts.Count == 0) continue;
+            var (inside, outside) = Renderer.InkSides(item, area);
+            if (inside && outside) cmd.Masks.Add((item, item.Mask, item.CutTo(area)));
+        }
+
+        if (layer.IsGrid && layer.Range is { } old)
+        {
+            var cut = new SKRect(area.Left - layer.OriginX, area.Top - layer.OriginY, area.Right - layer.OriginX, area.Bottom - layer.OriginY);
+            if (old.IntersectsWith(cut) && !cut.Contains(old)) cmd.Grids.Add((layer, old, SKRect.Intersect(old, cut)));
+        }
+
+        if (cmd.Masks.Count == 0 && cmd.Grids.Count == 0) return false;
+        foreach (var (item, _, after) in cmd.Masks) item.Mask = after;
+        foreach (var (grid, _, after) in cmd.Grids) SetRange(grid, after);
         Push(cmd);
         return true;
     }

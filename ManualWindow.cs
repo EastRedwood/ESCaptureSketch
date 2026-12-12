@@ -15,11 +15,11 @@ using Orientation = System.Windows.Controls.Orientation;
 namespace ESCaptureSketch;
 
 /// <summary>
-/// 사용 설명서 창: 왼쪽 위 검색 칸과 목차(장·소제목), 오른쪽 본문(선택·복사 가능). 띄워 둔 채 그릴 수 있게 모달이 아니다.
+/// 사용 설명서 창: 왼쪽 위 검색 칸과 목차(장·소제목·[도구] 아래의 항목), 오른쪽 본문(선택·복사 가능). 띄워 둔 채 그릴 수 있게 모달이 아니다.
 /// 본문은 실행 파일 옆의 `설명서.txt` 를 읽고, 없거나 못 읽으면 실행 파일에 넣어 둔 것(Manual.txt)을 쓴다.
 /// 글의 꾸밈 규칙 (메모장으로 열어도 읽히게): "1. 제목" = 장, "[제목]" = 소제목, "◆ 이름 (키)" = 항목,
-/// "- " = 점 목록(앞 공백 두 칸마다 한 단계), "※ " = 알림 상자, "※※ " = 빨간 글씨의 경고 상자, "왼쪽 | 오른쪽" = 표.
-/// 본문이나 점 목록의 글 전체를 "**" 로 감싸면 굵게.
+/// "- " = 점 목록(앞 공백 두 칸마다 한 단계), 앞을 띄운 "1. " = 번호 목록(두 칸마다 한 단계), "※ " = 알림 상자, "※※ " = 빨간 글씨의 경고 상자, "왼쪽 | 오른쪽" = 표, 바로 아랫줄의 "| 글" = 그 오른쪽 칸의 다음 문단.
+/// 본문이나 점·번호 목록에서 "**" 로 감싼 말은 굵게.
 /// </summary>
 public sealed class ManualWindow : Window
 {
@@ -346,11 +346,19 @@ public sealed class ManualWindow : Window
         };
         Table? table = null;
         var first = true;
+        var inTools = false;   // [도구] 소제목 아래의 항목은 목차에도 올린다
         foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
         {
             var line = raw.TrimEnd();
             var body = line.TrimStart();
             var cut = body.IndexOf(" | ", StringComparison.Ordinal);
+            if (table != null && body.StartsWith("| ", StringComparison.Ordinal))   // 바로 위 행의 설명 칸에 문단을 잇는다
+            {
+                var more = new Paragraph { Margin = new Thickness(0, 12, 0, 0) };
+                AddText(more, body[2..].Trim());
+                table.RowGroups[0].Rows[^1].Cells[1].Blocks.Add(more);
+                continue;
+            }
             if (cut < 0 || first) table = null;   // 표는 이어진 줄끼리
             if (body.Length == 0) continue;       // 간격은 문단 여백이 만든다
 
@@ -371,13 +379,15 @@ public sealed class ManualWindow : Window
                     Padding = new Thickness(0, 0, 0, 7), BorderBrush = ThemeService.Line, BorderThickness = new Thickness(0, 0, 0, 1),
                 };
                 doc.Blocks.Add(head);
-                AddToToc(body, head, sub: false);
+                AddToToc(body, head, level: 0);
+                inTools = false;
             }
             else if (body.Length > 2 && body[0] == '[' && body[^1] == ']')
             {
                 var head = new Paragraph(new Run(body[1..^1])) { FontSize = 19.5, FontWeight = FontWeights.Bold, Foreground = _accent, Margin = new Thickness(0, 24, 0, 8) };
                 doc.Blocks.Add(head);
-                AddToToc(body[1..^1], head, sub: true);
+                AddToToc(body[1..^1], head, level: 1);
+                inTools = body[1..^1] is "도구" or "Tools";
             }
             else if (body[0] == '◆')
             {
@@ -390,6 +400,7 @@ public sealed class ManualWindow : Window
                     p.Inlines.Add(new Run($" {m.Groups[2].Value} ") { Background = _keyBg, Foreground = _accent, FontSize = 14.5, FontWeight = FontWeights.SemiBold });
                 }
                 doc.Blocks.Add(p);
+                if (inTools) AddToToc(m.Success ? m.Groups[1].Value : body[1..].Trim(), p, level: 2);
             }
             else if (body[0] == '※')
             {
@@ -407,7 +418,15 @@ public sealed class ManualWindow : Window
                 var level = (line.Length - body.Length) / 2;
                 var p = new Paragraph { Margin = new Thickness(24 + level * 24, 0, 0, 4), TextIndent = -16 };
                 p.Inlines.Add(new Run(level == 0 ? "•  " : "–  ") { Foreground = _accent, FontWeight = FontWeights.Bold });
-                p.Inlines.Add(TextRun(body[2..]));
+                AddText(p, body[2..]);
+                doc.Blocks.Add(p);
+            }
+            else if (line != body && Regex.Match(body, @"^(\d+\.)\s+(.+)$") is { Success: true } num)   // 앞을 띄운 번호는 목록 (띄우지 않은 것은 장 제목)
+            {
+                var level = (line.Length - body.Length) / 2;
+                var p = new Paragraph { Margin = new Thickness(24 + level * 24, 0, 0, 4), TextIndent = -18 };
+                p.Inlines.Add(new Run(num.Groups[1].Value + " ") { Foreground = _accent, FontWeight = FontWeights.Bold });
+                AddText(p, num.Groups[2].Value);
                 doc.Blocks.Add(p);
             }
             else if (cut > 0)
@@ -426,16 +445,24 @@ public sealed class ManualWindow : Window
                 row.Cells.Add(Cell(body[(cut + 3)..].Trim(), key: false));
                 table.RowGroups[0].Rows.Add(row);
             }
-            else doc.Blocks.Add(new Paragraph(TextRun(body)) { Margin = new Thickness(0, 0, 0, 9) });
+            else
+            {
+                var p = new Paragraph { Margin = new Thickness(0, 0, 0, 9) };
+                AddText(p, body);
+                doc.Blocks.Add(p);
+            }
         }
         return doc;
     }
 
-    /// <summary>글 전체를 "**" 로 감싼 것은 굵게.</summary>
-    private static Run TextRun(string text)
-        => text.Length > 4 && text.StartsWith("**", StringComparison.Ordinal) && text.EndsWith("**", StringComparison.Ordinal)
-            ? new Run(text[2..^2]) { FontWeight = FontWeights.Bold }
-            : new Run(text);
+    /// <summary>"**" 로 감싼 말은 굵게. 짝이 맞지 않으면 글자 그대로 보인다.</summary>
+    private static void AddText(Paragraph p, string text)
+    {
+        var parts = text.Split("**");
+        if (parts.Length % 2 == 0) { p.Inlines.Add(new Run(text)); return; }
+        for (var i = 0; i < parts.Length; i++)
+            if (parts[i].Length > 0) p.Inlines.Add(i % 2 == 1 ? new Run(parts[i]) { FontWeight = FontWeights.Bold } : new Run(parts[i]));
+    }
 
     private TableCell Cell(string text, bool key)
     {
@@ -446,13 +473,15 @@ public sealed class ManualWindow : Window
         return cell;
     }
 
-    private void AddToToc(string title, Paragraph target, bool sub)
+    /// <summary>목차 한 줄. level: 0 = 장, 1 = 소제목, 2 = 도구 항목 (깊을수록 들여 쓰고 작게).</summary>
+    private void AddToToc(string title, Paragraph target, int level)
     {
+        var sub = level > 0;
         var item = new ListBoxItem
         {
-            Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontSize = sub ? 14.5 : 15.5, FontWeight = sub ? FontWeights.Normal : FontWeights.SemiBold },
+            Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontSize = level == 2 ? 13.5 : sub ? 14.5 : 15.5, FontWeight = sub ? FontWeights.Normal : FontWeights.SemiBold },
             Foreground = sub ? ThemeService.SubFg : ThemeService.Fg,
-            Padding = new Thickness(sub ? 26 : 10, sub ? 4 : 8, 8, sub ? 4 : 8), MinHeight = 0,
+            Padding = new Thickness(level == 2 ? 42 : sub ? 26 : 10, level == 2 ? 2 : sub ? 4 : 8, 8, level == 2 ? 2 : sub ? 4 : 8), MinHeight = 0,
         };
         item.Selected += (_, _) => ScrollTo(target);
         item.PreviewMouseLeftButtonUp += (_, _) => ScrollTo(target);   // 고른 장을 다시 눌러도 그 자리로

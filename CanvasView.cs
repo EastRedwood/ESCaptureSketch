@@ -38,13 +38,16 @@ public sealed class CanvasView : FrameworkElement
         }
     }
 
-    // ---- 화면 자르기 선택 영역: 끌어서 만들고, 핸들로 크기·안쪽 끌기로 이동. Esc·우클릭 = 취소, 휠 클릭 = 확정 ----
+    // ---- 화면 자르기 선택 영역: 좌클릭으로 끌어서 만들고, 핸들로 크기·안쪽의 휠 끌기로 이동. Esc·우클릭 = 취소, 휠 클릭 = 확정 ----
     private SKRect? _cropSel;
     private int _cropMode;            // 0 없음, 1 새로 만들기, 2 이동, 3 크기 조절
     private int _cropHandle;
     private SKPoint _cropStart;
     private SKRect _cropOrig;
     private float _panDist;
+
+    /// <summary>자르기 방식: false = 상자(밖을 모두 지움), true = 닿은 대상(현재 레이어에서 테두리에 걸친 것만 밖을 지움).</summary>
+    public bool CropTouching { get; set; }
 
     /// <summary>자르기 선택 영역이 있으면 취소하고 true.</summary>
     public bool CancelCrop()
@@ -81,7 +84,6 @@ public sealed class CanvasView : FrameworkElement
         {
             var h = HitHandle(r, w);
             if (h >= 0) { _cropMode = 3; _cropHandle = h; return; }
-            if (r.Contains(w.X, w.Y)) { _cropMode = 2; _cropStart = w; _cropOrig = r; return; }
         }
         _cropMode = 1;
         _cropStart = w;
@@ -130,7 +132,11 @@ public sealed class CanvasView : FrameworkElement
         var ri = new SKRectI((int)MathF.Floor(r.Left), (int)MathF.Floor(r.Top), (int)MathF.Ceiling(r.Right), (int)MathF.Ceiling(r.Bottom));
         if (ri.Width < 1 || ri.Height < 1) { RequestFull(); return; }
 
-        if (Doc.CropTo(ri) && !LockView) FitToView();   // 칠판은 보는 위치를 옮기지 않는다
+        if (CropTouching)
+        {
+            if (!Doc.TrimTo(ri)) Notice?.Invoke(L.T("현재 레이어에서 자르기 상자의 테두리에 닿은 대상이 없습니다."));
+        }
+        else if (Doc.CropTo(ri) && !LockView) FitToView();   // 칠판은 보는 위치를 옮기지 않는다
         RequestFull();
     }
 
@@ -176,34 +182,81 @@ public sealed class CanvasView : FrameworkElement
     public uint BgColor { get; set; }
     public float StrokeWidth { get; set; } = 4;
 
+    /// <summary>색 대상이 바탕색인가: 그때 Shift+휠·굵기 단축키는 도형의 외곽선이 아니라 안의 글자 크기를 바꾼다.</summary>
+    public bool BgTarget { get; set; }
+
+    private bool ScalesLabel(Item it) => BgTarget && Item.CanLabel(it.Kind);
+
+    private static float StepFrom(float width, int delta)
+    {
+        var step = width >= 20 ? 3 : width >= 8 ? 2 : 1;
+        return Math.Clamp(width + (delta > 0 ? step : -step), 1, 200);
+    }
+
     /// <summary>마커에 찍을 값. 1 이상 숫자, 0=? -1=! -2=o -3=x -4=별.</summary>
     public int StampValue { get; set; } = 1;
     public event Action<int>? StampValueChanged;
+    /// <summary>새로 그리는 네모·화살표의 모양 (Item.Variant).</summary>
+    public int RectStyle { get; set; }
+    /// <summary>새로 그리는 네모·동그라미의 안쪽을 바탕색으로 채운다.</summary>
+    public bool RectFill { get; set; }
+    public bool EllipseFill { get; set; }
+    /// <summary>블러 도구로 새로 만드는 것이 단색 상자.</summary>
+    public bool BlurSolid { get; set; }
+    public int ArrowStyle { get; set; }
+    /// <summary>레이저 색: 0 고정색(적색), 1 현재색, 2 무지개.</summary>
+    public int LaserColor { get; set; }
 
 
     /// <summary>글자 입력 중이면 true.</summary>
     public bool HasActiveText => _text != null;
 
+    /// <summary>마우스 커서의 월드 좌표. 캔버스 위에 없으면 null.</summary>
+    private SKPoint? CursorWorld() => _hasMouse && IsMouseOver ? ToWorld(Mouse.GetPosition(this)) : null;
+
+    /// <summary>at 이 물체의 편집 상자(점선, 여유 6px) 안인가. 돌린 도형은 돌린 상자 기준.</summary>
+    private bool InEditBox(Item it, SKPoint at)
+    {
+        SKRect box;
+        if (Item.CanLabel(it.Kind) && it.UsesAngle && it.Angle != 0 && it.Mask == null)
+        {
+            at = Item.RotatePoint(at, it.RotCenter(), -it.Angle);
+            box = it.UprightBounds();
+        }
+        else box = it.EditBounds();
+        box.Inflate(6f / Scale, 6f / Scale);
+        return box.Contains(at.X, at.Y);
+    }
+
     /// <summary>글자를 편집 중인데 마우스 커서가 캔버스 위의 편집 상자(점선) 밖에 있는가.</summary>
     public bool CursorOutsideText()
     {
-        if (_text == null || !_hasMouse || !IsMouseOver || _movingText) return false;
-        var box = _text.TextBounds();
-        box.Inflate(6f / Scale, 6f / Scale);
-        var at = ToWorld(Mouse.GetPosition(this));
-        if (box.Contains(at.X, at.Y)) return false;
+        if (_text == null || _movingText || CursorWorld() is not { } at || InEditBox(_text, at)) return false;
         _lastWorld = at;   // 새 글자가 지금 커서 위치에서 시작되게
         return true;
     }
 
     /// <summary>글자를 편집 중이고 마우스 커서가 편집 상자 안에 있는가.</summary>
-    public bool CursorInsideText()
+    public bool CursorInsideText() => _text != null && !_movingText && CursorWorld() is { } at && InEditBox(_text, at);
+
+    /// <summary>지금 흐린 커서를 보여 주고 있는가.</summary>
+    private bool _cursorFaded;
+
+    /// <summary>흐린 커서를 쓸 때인가: 십자 커서가 편집 중인 글상자 안에 있다 (손·이동 모양은 그대로 둔다).</summary>
+    private bool WantsFadedCursor => EditOptions.TextCursorFade && _text != null && Cursor == Cursors.Cross && CursorInsideText();
+
+    private void OnFadeCursor(object sender, QueryCursorEventArgs e)
     {
-        if (_text == null || !_hasMouse || !IsMouseOver || _movingText) return false;
-        var box = _text.TextBounds();
-        box.Inflate(6f / Scale, 6f / Scale);
-        var at = ToWorld(Mouse.GetPosition(this));
-        return box.Contains(at.X, at.Y);
+        _cursorFaded = WantsFadedCursor && FadedCursor.Cross != null;
+        if (!_cursorFaded) return;
+        e.Cursor = FadedCursor.Cross;
+        e.Handled = true;
+    }
+
+    /// <summary>글자를 쓰거나 끝내면 마우스를 움직이지 않아도 상자 안팎이 바뀌므로 커서를 다시 정한다.</summary>
+    private void SyncFadedCursor()
+    {
+        if (IsMouseOver && WantsFadedCursor != _cursorFaded) Mouse.UpdateCursor();
     }
 
     /// <summary>글자를 지워 상자 밖에 남은 마우스 커서를 글자 왼쪽 아래로 옮긴다. 안에 있으면 그대로 둔다.</summary>
@@ -217,9 +270,11 @@ public sealed class CanvasView : FrameworkElement
     private void MoveCursorBelowText()
     {
         if (_text == null || _text.Pts.Count == 0) return;
-        var box = _text.TextBounds();
+        var box = Item.CanLabel(_text.Kind) ? _text.UprightBounds() : _text.TextBounds();
+        var below = new SKPoint(box.Left + 3f / Scale, box.Bottom + 3f / Scale);
+        if (Item.CanLabel(_text.Kind) && _text.UsesAngle && _text.Angle != 0) below = Item.RotatePoint(below, _text.RotCenter(), _text.Angle);
         var s = PxScale;
-        var at = PointToScreen(new System.Windows.Point(((box.Left + 3f / Scale) * Scale + _tx) / s, ((box.Bottom + 3f / Scale) * Scale + _ty) / s));
+        var at = PointToScreen(new System.Windows.Point((below.X * Scale + _tx) / s, (below.Y * Scale + _ty) / s));
         User32.SetCursorPos((int)Math.Round(at.X), (int)Math.Round(at.Y));
     }
 
@@ -231,10 +286,13 @@ public sealed class CanvasView : FrameworkElement
     /// <summary>화면에 한 번 그렸다 (칠판의 실시간 블러 창을 맞추는 데 쓴다).</summary>
     public event Action? Painted;
 
+    /// <summary>물체의 보이는 상태가 밖에서 바뀌었다: 처음부터 다시 그린다.</summary>
+    internal void Redraw() { _cacheValid = false; RequestFull(); }
+
     /// <summary>칠판 실시간 블러: 기본 블러 물체들이 차지하는 화면 픽셀 영역 (캔버스 안으로 자른다).</summary>
-    internal List<System.Drawing.Rectangle> LiveBlurRects()
+    internal List<(Item Item, System.Drawing.Rectangle Rect)> LiveBlurRects()
     {
-        var list = new List<System.Drawing.Rectangle>();
+        var list = new List<(Item, System.Drawing.Rectangle)>();
         if (!Doc.Chalkboard || LiveBlur.Mode == 0 || _bmp == null || PresentationSource.FromVisual(this) == null) return list;
         var o = PointToScreen(new System.Windows.Point(0, 0));
         int W = _bmp.PixelWidth, H = _bmp.PixelHeight;
@@ -247,7 +305,7 @@ public sealed class CanvasView : FrameworkElement
             var r = Math.Min(W, (int)MathF.Ceiling(px.Right * Scale + _tx));
             var b = Math.Min(H, (int)MathF.Ceiling(px.Bottom * Scale + _ty));
             if (r - l < 2 || b - t < 2) return;
-            list.Add(new System.Drawing.Rectangle((int)Math.Round(o.X) + l, (int)Math.Round(o.Y) + t, r - l, b - t));
+            list.Add((i, new System.Drawing.Rectangle((int)Math.Round(o.X) + l, (int)Math.Round(o.Y) + t, r - l, b - t)));
         }
         foreach (var i in Doc.Items) Add(i);
         if (_current != null && !Doc.Items.Contains(_current)) Add(_current);
@@ -308,6 +366,8 @@ public sealed class CanvasView : FrameworkElement
         Focusable = true;
         ClipToBounds = true;
         Cursor = Cursors.Cross;
+        // 위에서 정한 커서를 뒤에서 바꾼다 (글상자 안의 흐린 커서).
+        AddHandler(Mouse.QueryCursorEvent, new QueryCursorEventHandler(OnFadeCursor), handledEventsToo: true);
         Doc.Changed += InvalidateAll;
         Doc.Changed += DropOtherLayerSelection;        // 현재 층을 숨겼을 때
         Doc.ActiveChanged += DropOtherLayerSelection;  // 층을 바꿨을 때
@@ -402,7 +462,7 @@ public sealed class CanvasView : FrameworkElement
         var cx = pw / 2;
         var cy = ph / 2;
 
-        if (Doc.Background == null)
+        if (Doc.Frame is not { } frame)
         {
             Scale = 1f;
             _tx = cx;
@@ -410,16 +470,16 @@ public sealed class CanvasView : FrameworkElement
         }
         else
         {
-            var iw = Doc.Background.Width;
-            var ih = Doc.Background.Height;
+            var iw = frame.Width;
+            var ih = frame.Height;
             // 중심이 한쪽으로 치우쳐도 이미지가 캔버스 밖으로 나가지 않는 크기로 맞춘다.
             var halfW = Math.Min(cx, pw - cx) * 2;
             var halfH = Math.Min(cy, ph - cy) * 2;
             var margin = FillView ? 0f : 40f;
             var s = Math.Min(FillView ? 64f : 1f, Math.Min((halfW - margin) / iw, (halfH - margin) / ih));
             Scale = Math.Max(0.02f, s);
-            _tx = cx - iw * Scale / 2;
-            _ty = cy - ih * Scale / 2;
+            _tx = cx - frame.MidX * Scale;
+            _ty = cy - frame.MidY * Scale;
         }
         InvalidateAll();
         ViewChanged?.Invoke();
@@ -494,6 +554,7 @@ public sealed class CanvasView : FrameworkElement
         finally { bmp.Unlock(); }
 
         Painted?.Invoke();
+        SyncFadedCursor();
         LastPaintMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
     }
 
@@ -590,11 +651,28 @@ public sealed class CanvasView : FrameworkElement
         if (_text != null)
         {
             Renderer.DrawItem(canvas, _text, _paint);
-            var b = _text.TextBounds();
+            // 돌린 도형에 쓰는 중이면 편집 상자·선택 띠·편집선도 같은 각도로
+            var turned = _text.UsesAngle && _text.Angle != 0 && Item.CanLabel(_text.Kind);
+            if (turned)
+            {
+                var tc = _text.RotCenter();
+                canvas.Save();
+                canvas.RotateDegrees(_text.Angle, tc.X, tc.Y);
+            }
+            var b = turned ? _text.UprightBounds() : _text.EditBounds();
             b.Inflate(4f / Scale, 4f / Scale);
             // 마커 편집 상자와 같은 굵기·색의 점선 (어두운 배경에서도 보이게)
             using var box = new SKPaint { Style = SKPaintStyle.Stroke, Color = new SKColor(0x00, 0x78, 0xD4), StrokeWidth = 1.5f / Scale, IsAntialias = true, PathEffect = SKPathEffect.CreateDash(new[] { 5f / Scale, 3f / Scale }, 0) };
             canvas.DrawRect(b, box);
+
+            // 돌린 선·화살표: 편집 상자는 그대로 두고 선택 띠·편집선만 글자 각도로
+            var tilted = _text.LabelTurn != 0;
+            if (tilted)
+            {
+                var lc = _text.LabelCenter();
+                canvas.Save();
+                canvas.RotateDegrees(_text.LabelTurn, lc.X, lc.Y);
+            }
 
             // 깜빡이는 편집선: 글자 색, 글자 크기만큼의 높이, 마지막 글자 바로 뒤
             // 범위 선택(Shift+Home 등)은 글자 뒤에 반투명 파란 띠로 보인다.
@@ -610,6 +688,8 @@ public sealed class CanvasView : FrameworkElement
                 using var caret = new SKPaint { Style = SKPaintStyle.Fill, Color = _text.Color.WithAlpha(255), IsAntialias = true };
                 canvas.DrawRect(cr, caret);
             }
+            if (tilted) canvas.Restore();
+            if (turned) canvas.Restore();
         }
         canvas.Restore();
     }
@@ -655,11 +735,22 @@ public sealed class CanvasView : FrameworkElement
 
     // ---- 입력 ----
 
+    /// <summary>네모·동그라미·화살표·블러 하나 또는 격자를 편집하는 상태에서 점선 상자 안을 끌지 않고 휠 클릭했다 (옵션 번호키를 띄울 때).</summary>
+    public event Action<ToolKind>? OptionKeysRequested;
+
+    private System.Windows.Point? _tapAt;   // 휠 클릭으로 이동을 시작한 자리. 4px 넘게 움직이기 전까지는 아직 클릭이다
+
+    private void RequestOptionKeys(Item? item)
+    {
+        if (item != null && _text == null && item.Kind is ToolKind.Rect or ToolKind.Ellipse or ToolKind.Arrow or ToolKind.Blur) OptionKeysRequested?.Invoke(item.Kind);
+    }
+
     protected override void OnMouseDown(MouseButtonEventArgs e)
     {
         base.OnMouseDown(e);
         FocusRequested?.Invoke();
         var pos = e.GetPosition(this);
+        _tapAt = null;
         DropOtherLayerSelection();
 
         // 격자 범위를 끌던 중의 우클릭은 그 범위만 취소한다 (끌고 있지 않을 때의 우클릭은 다른 도구처럼 지우개)
@@ -676,6 +767,7 @@ public sealed class CanvasView : FrameworkElement
             {
                 CommitText();
                 StartGridDrag(grid, corner, gw);
+                if (move) _tapAt = pos;
                 e.Handled = true;
                 return;
             }
@@ -689,6 +781,7 @@ public sealed class CanvasView : FrameworkElement
             if (sb.Contains(sw.X, sw.Y))
             {
                 _selMoving = true;
+                _tapAt = pos;
                 _moveLast = sw;
                 _selBefore = _sel.Select(i => i.Pts.ToArray()).ToArray();
                 CaptureMouse();
@@ -722,6 +815,7 @@ public sealed class CanvasView : FrameworkElement
             _floatIndex = Doc.Items.IndexOf(_floating);
             Doc.Items.RemoveAt(_floatIndex);
             _movingStamp = true;
+            _tapAt = pos;
             _moveLast = ToWorld(pos);
             _cacheValid = false;
             _hasLive = false;
@@ -736,10 +830,7 @@ public sealed class CanvasView : FrameworkElement
         // 글자 편집 중 점선 상자 밖의 휠 클릭은 편집을 끝내고 화면 이동으로 이어진다.
         if (e.ChangedButton == MouseButton.Middle && _text != null)
         {
-            var tb = _text.TextBounds();
-            tb.Inflate(6f / Scale, 6f / Scale);
-            var wp = ToWorld(pos);
-            if (!tb.Contains(wp.X, wp.Y)) CommitText();
+            if (!InEditBox(_text, ToWorld(pos))) CommitText();
         }
 
         // 글자 편집 중 상자 안의 휠 클릭 드래그는 글자 이동이다.
@@ -751,6 +842,24 @@ public sealed class CanvasView : FrameworkElement
             Cursor = Cursors.SizeAll;
             e.Handled = true;
             return;
+        }
+
+        // 자르기 범위 안의 휠 클릭 드래그는 범위 이동이다 (끌지 않고 놓으면 자르기).
+        if (e.ChangedButton == MouseButton.Middle && _cropSel is { } crop && _cropMode == 0)
+        {
+            var cw = ToWorld(pos);
+            var area = crop; area.Inflate(8f / Scale, 8f / Scale);
+            if (area.Contains(cw.X, cw.Y))
+            {
+                _cropMode = 2;
+                _cropStart = cw;
+                _cropOrig = crop;
+                _tapAt = pos;
+                CaptureMouse();
+                Cursor = Cursors.SizeAll;
+                e.Handled = true;
+                return;
+            }
         }
 
         if (e.ChangedButton == MouseButton.Middle && !LockView)
@@ -845,8 +954,9 @@ public sealed class CanvasView : FrameworkElement
             var layer = DrawLayer();
             if (!layer.Visible) { layer.Visible = true; Doc.RaiseLayersChanged(); }
             _current = new Item { Kind = Tool, Color = Color, Width = StrokeWidth, Layer = layer, Stamp = StampValue, Bg = BgColor };
-            if (Tool is ToolKind.Rect or ToolKind.Ellipse) _current.Filled = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);   // Ctrl: 안쪽을 바탕색으로
-            if (Tool == ToolKind.Blur) { _current.Cover = CoverFor(Keyboard.Modifiers.HasFlag(ModifierKeys.Control)); Cover.Capture(Doc, _current); }   // 칠판: 끄는 동안의 미리보기도 지금 화면으로
+            _current.Variant = Tool == ToolKind.Rect ? RectStyle : Tool == ToolKind.Arrow ? ArrowStyle : 0;
+            _current.Filled = Tool == ToolKind.Rect ? RectFill : Tool == ToolKind.Ellipse && EllipseFill;
+            if (Tool == ToolKind.Blur) { _current.Cover = BlurSolid ? CoverMode.Solid : CoverMode.Plain; Cover.Capture(Doc, _current); _current.LiveReady = true; }   // 칠판: 끄는 동안의 미리보기도 지금 화면으로. 새로 긋는 자리는 가린 것이 없어 실시간 블러를 바로 보인다
             _penLive = Tool == ToolKind.Pen && Color.Alpha < 255; _straight = false;   // 반투명 볼펜은 구간을 덧그리면 이음새가 진해진다
             _layeredLive = HasLayerAbove(layer);   // 위에 다른 층이 있으면 캐시에 바로 덧그리지 않고 층 순서대로 다시 그리며 그린다
             _current.Pts.Add(w);
@@ -869,9 +979,6 @@ public sealed class CanvasView : FrameworkElement
         }
     }
 
-    /// <summary>블러 도구로 끌 때의 방식: Ctrl 을 누르면 현재색 단색 상자, 아니면 기본 블러. (Shift 는 네모처럼 시작점 중심 그리기)</summary>
-    private static int CoverFor(bool ctrl) => ctrl ? CoverMode.Solid : CoverMode.Plain;
-
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -879,6 +986,12 @@ public sealed class CanvasView : FrameworkElement
         _lastWorld = ToWorld(pos);
         _hasMouse = true;
         UpdateArm();
+
+        if (_tapAt is { } tap && (_selMoving || _movingStamp || _gridDrag != null || _cropMode == 2))
+        {
+            if (Math.Abs(pos.X - tap.X) < 4 && Math.Abs(pos.Y - tap.Y) < 4) return;   // 손떨림으로 도형이 밀리지 않게
+            _tapAt = null;
+        }
 
         if (_cropMode != 0)
         {
@@ -916,7 +1029,9 @@ public sealed class CanvasView : FrameworkElement
             var w = _lastWorld;
             var d = new SKPoint(w.X - _moveLast.X, w.Y - _moveLast.Y);
             _moveLast = w;
-            _text.Pts[0] = new SKPoint(_text.Pts[0].X + d.X, _text.Pts[0].Y + d.Y);
+            var moved = Item.CanLabel(_text.Kind) ? _text.Pts.Count : 1;   // 도형은 모든 점, 글자는 자리 한 점
+            for (var i = 0; i < moved; i++) _text.Pts[i] = new SKPoint(_text.Pts[i].X + d.X, _text.Pts[i].Y + d.Y);
+            _text.Invalidate();
             RequestFull();
             return;
         }
@@ -950,10 +1065,6 @@ public sealed class CanvasView : FrameworkElement
             var w = ToWorld(pos);
             var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
             var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-
-            // 블러: Ctrl 을 누른 채 끌면 단색 상자. 놓을 때의 키가 아니라 마지막으로 보인 모습 그대로 확정한다 (Ctrl 을 먼저 떼어도 바뀌지 않게).
-            if (Tool == ToolKind.Blur) _current.Cover = CoverFor(Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
-            if (Tool is ToolKind.Rect or ToolKind.Ellipse) _current.Filled = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
 
             if (Tool is ToolKind.Pen or ToolKind.Highlighter)
             {
@@ -1052,7 +1163,12 @@ public sealed class CanvasView : FrameworkElement
     {
         base.OnMouseUp(e);
 
-        if (_gridDrag != null && e.ChangedButton is MouseButton.Left or MouseButton.Middle) { EndGridDrag(); return; }
+        if (_gridDrag != null && e.ChangedButton is MouseButton.Left or MouseButton.Middle)
+        {
+            EndGridDrag();
+            if (e.ChangedButton == MouseButton.Middle && _tapAt != null && EditingGrid != null) OptionKeysRequested?.Invoke(ToolKind.Grid);
+            return;
+        }
 
         if (e.ChangedButton == MouseButton.Left && _marquee != null)
         {
@@ -1067,6 +1183,7 @@ public sealed class CanvasView : FrameworkElement
             ReleaseMouseCapture();
             Cursor = Cursors.Cross;
             FinishSelectionMove();
+            if (_tapAt != null && _sel.Count == 1) RequestOptionKeys(_sel[0]);
             return;
         }
 
@@ -1101,6 +1218,7 @@ public sealed class CanvasView : FrameworkElement
             Cursor = Cursors.Cross;
             _cacheValid = false;
             RequestFull();
+            if (e.ChangedButton == MouseButton.Middle && _tapAt != null && edited?.Kind == Tool) RequestOptionKeys(edited);
             return;
         }
 
@@ -1123,7 +1241,17 @@ public sealed class CanvasView : FrameworkElement
             return;
         }
 
-        if (e.ChangedButton == MouseButton.Left && _cropMode != 0)
+        if (e.ChangedButton == MouseButton.Middle && _cropMode == 2)
+        {
+            ReleaseMouseCapture();
+            Cursor = Cursors.Cross;
+            if (_tapAt != null) ApplyCrop();   // 끌지 않았으면 그 범위로 자른다
+            else EndCrop();
+            _tapAt = null;
+            return;
+        }
+
+        if (e.ChangedButton == MouseButton.Left && _cropMode is 1 or 3)
         {
             ReleaseMouseCapture();
             EndCrop();
@@ -1281,7 +1409,7 @@ public sealed class CanvasView : FrameworkElement
     }
 
     /// <summary>손잡이가 있는 물체: 선·화살표(양 끝), 네모·동그라미·블러 상자·붙여넣은 그림(네 모서리), 마커(방향점).</summary>
-    private static bool HasHandles(Item it) => it.Mask == null && (it.Angle == 0 || it.Kind == ToolKind.Stamp) && it.Kind switch   // 잘린 물체는 옮기기만 (손잡이로 모양을 바꾸지 않는다)
+    private static bool HasHandles(Item it) => it.Mask == null && (it.Angle == 0 || !it.UsesAngle) && it.Kind switch   // 잘린 물체는 옮기기만 (손잡이로 모양을 바꾸지 않는다)
     {
         ToolKind.Stamp => it.Pts.Count >= 1,
         ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Blur or ToolKind.Image => it.Pts.Count >= 2,
@@ -1427,7 +1555,6 @@ public sealed class CanvasView : FrameworkElement
     private sealed class LaserTrail
     {
         public SKColor Color;
-        public float? Width;    // 그림 좌표 굵기, null = 화면에서 고정 굵기
         public SKPoint Anchor;  // 누른 자리: Shift 직선의 시작점
         public bool Straight;   // Shift 직선을 보이는 중 (누르고 있는 동안은 사라지지 않는다)
         public bool Rainbow;    // 그은 거리에 따라 색이 돈다 (Color 는 쓰지 않음)
@@ -1439,7 +1566,7 @@ public sealed class CanvasView : FrameworkElement
     private const int LaserLineParts = 32;      // 직선을 나눠 두어 놓은 뒤 시작점부터 차례로 사라지게 한다
     private const double LaserLineSpreadMs = 350;
     private const float LaserFixedPx = 5f;
-    private float LaserWidth(LaserTrail t) => t.Width ?? LaserFixedPx / Scale;
+    private float LaserWidth => LaserFixedPx / Scale;   // 화면에서 늘 같은 굵기
     private readonly List<LaserTrail> _lasers = new();
     private LaserTrail? _laserNow;          // 지금 누르고 있는 꼬리
     private System.Windows.Threading.DispatcherTimer? _laserTimer;
@@ -1453,9 +1580,8 @@ public sealed class CanvasView : FrameworkElement
         // 색·굵기는 누른 순간의 값 (설정의 레이저 모양에 따름)
         _laserNow = new LaserTrail
         {
-            Color = EditOptions.LaserStyle is "Color" or "ColorWidth" ? Color : new SKColor(255, 0, 0),
-            Width = EditOptions.LaserStyle is "ColorWidth" or "RainbowWidth" ? StrokeWidth : null,
-            Rainbow = EditOptions.LaserStyle is "Rainbow" or "RainbowWidth",
+            Color = LaserColor == 1 ? Color : new SKColor(255, 0, 0),
+            Rainbow = LaserColor == 2,
             Anchor = w,
         };
         _laserNow.Pts.Add((w, System.Diagnostics.Stopwatch.GetTimestamp(), 0));
@@ -1536,7 +1662,7 @@ public sealed class CanvasView : FrameworkElement
         if (l <= r)
         {
             var pad = 12;   // 꼬리 굵기 (굵은 선이면 그만큼 넓힌다)
-            foreach (var tr in _lasers) pad = Math.Max(pad, (int)MathF.Ceiling(LaserWidth(tr) * Scale * 0.6f) + 4);
+            foreach (var tr in _lasers) pad = Math.Max(pad, (int)MathF.Ceiling(LaserWidth * Scale * 0.6f) + 4);
             now = new SKRectI((int)MathF.Floor(l * Scale + _tx) - pad, (int)MathF.Floor(tp * Scale + _ty) - pad,
                               (int)MathF.Ceiling(r * Scale + _tx) + pad, (int)MathF.Ceiling(b * Scale + _ty) + pad);
         }
@@ -1554,7 +1680,7 @@ public sealed class CanvasView : FrameworkElement
         foreach (var tr in _lasers)
         {
             var n = tr.Pts.Count;
-            var baseW = LaserWidth(tr);
+            var baseW = LaserWidth;
             for (var i = 1; i < n; i++)
             {
                 var life = tr.Straight && tr == _laserNow ? 1 : 1 - Math.Clamp(MsSince(tr.Pts[i].T) / LaserLifeMs, 0, 1);   // 1 = 방금, 0 = 사라짐
@@ -1585,7 +1711,7 @@ public sealed class CanvasView : FrameworkElement
         if (_laserNow is { Pts.Count: > 0 })
         {
             using var f = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = _laserNow.Rainbow ? RainbowAt(_laserNow.Pts[^1].D) : _laserNow.Color.WithAlpha(255) };
-            canvas.DrawCircle(_laserNow.Pts[^1].P, LaserWidth(_laserNow) * 0.6f, f);
+            canvas.DrawCircle(_laserNow.Pts[^1].P, LaserWidth * 0.6f, f);
         }
     }
 
@@ -1629,9 +1755,11 @@ public sealed class CanvasView : FrameworkElement
     {
         if (_lastStamp is not { Kind: ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Stamp or ToolKind.Blur } it || it.Pts.Count == 0) return false;
         if (_text != null || _floating != null || !Doc.Items.Contains(it)) return false;
+        if (ScalesLabel(it)) { ScaleEditingLabel(it, delta); return true; }
 
         var widthBefore = it.Width;
         var step = it.Width >= 20 ? 3 : it.Width >= 8 ? 2 : 1;
+        if (it.Text.Length > 0) it.KeepLabelSize();
         it.Width = Math.Clamp(it.Width + (delta > 0 ? step : -step), 1, 200);
         if (it.Width == widthBefore) return true;
         it.Invalidate();
@@ -1655,6 +1783,95 @@ public sealed class CanvasView : FrameworkElement
         return true;
     }
 
+    /// <summary>편집 상태 도형의 글자 크기만 한 단계 바꾼다. 연달아 바꾸면(1초 이내) 실행 취소 한 단계.</summary>
+    private void ScaleEditingLabel(Item it, int delta)
+    {
+        var after = StepFrom(it.LabelWidth, delta);
+        if (after == it.LabelWidth) return;
+        var before = it.TextWidth;
+        it.TextWidth = after;
+        it.Invalidate();
+
+        var now = Environment.TickCount64;
+        if (_scaleCmd is { TextWidths.Count: 1 } last && Doc.LastIfAtEnd == last && now - _scaleTick < 1000 && last.TextWidths[0].item == it)
+            last.TextWidths[0] = (it, last.TextWidths[0].before, after);
+        else
+        {
+            _scaleCmd = new Command { TextWidths = { (it, before, after) } };
+            Doc.Push(_scaleCmd, notify: false);
+            _lastStamp = it;   // (기록이 바뀌면 편집 상태가 풀리므로 되살린다)
+        }
+        _scaleTick = now;
+        _cacheValid = false;
+        RequestFull();
+    }
+
+    /// <summary>선택한 것 가운데 굵기(크기)를 바꿀 수 있는 것. 블러는 혼자 선택했을 때만 (여럿을 함께 조절하다 가린 것이 약해지는 실수를 막는다).</summary>
+    private List<Item> ScalableSelection()
+        => _sel.Where(i => (i.Kind is ToolKind.Text or ToolKind.Pen or ToolKind.Highlighter or ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Stamp
+            || (i.Kind == ToolKind.Blur && i.Cover == CoverMode.Plain && _sel.Count == 1)) && Doc.Items.Contains(i)).ToList();
+
+    private Command? _setCmd;
+    private long _setTick;
+
+    /// <summary>
+    /// 패널에서 굵기를 직접 정했을 때(슬라이더·기본 굵기 단추): Shift+휠과 같은 대상(입력 중인 글자·도형, 편집 상태, 선택한 것들)을 그 값으로 맞춘다.
+    /// 슬라이더를 끄는 동안의 변화는 실행 취소 한 단계다. 도형의 글자 크기만 바꾼 것이면 true (다음에 그릴 굵기는 그대로 두게).
+    /// </summary>
+    public bool ApplyWidth(float width)
+    {
+        width = Math.Clamp(width, 1, 200);
+        if (_text != null)
+        {
+            var textOnly = ScalesLabel(_text);
+            if (textOnly) _text.TextWidth = width;
+            else
+            {
+                if (Item.CanLabel(_text.Kind)) _text.KeepLabelSize();
+                _text.Width = width;
+            }
+            _text.Invalidate();
+            RequestFull();
+            return textOnly;
+        }
+        if (_floating != null || _selMoving) return false;
+
+        var targets = _lastStamp is { Kind: ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Stamp or ToolKind.Blur } edit && Doc.Items.Contains(edit)
+            ? new List<Item> { edit }
+            : Tool == ToolKind.Select ? ScalableSelection() : new List<Item>();
+        if (targets.Count == 0) return false;
+        var onlyText = targets.All(ScalesLabel);
+
+        var widths = targets.Where(i => !ScalesLabel(i) && i.Width != width).Select(i => (item: i, before: i.Width, after: width)).ToList();
+        var labels = targets.Where(i => ScalesLabel(i) && i.LabelWidth != width).Select(i => (item: i, before: i.TextWidth, after: width)).ToList();
+        if (widths.Count == 0 && labels.Count == 0) return onlyText;
+        foreach (var (it, _, _) in widths) { if (it.Text.Length > 0) it.KeepLabelSize(); it.Width = width; it.Invalidate(); }
+        foreach (var (it, _, _) in labels) { it.TextWidth = width; it.Invalidate(); }
+
+        var now = Environment.TickCount64;
+        if (_setCmd is { } cmd && Doc.LastIfAtEnd == cmd && (Mouse.LeftButton == MouseButtonState.Pressed || now - _setTick < 1000)
+            && widths.All(c => cmd.Widths.Any(w => w.item == c.item)) && labels.All(c => cmd.TextWidths.Any(w => w.item == c.item)))
+        {
+            for (var i = 0; i < cmd.Widths.Count; i++) cmd.Widths[i] = (cmd.Widths[i].item, cmd.Widths[i].before, cmd.Widths[i].item.Width);
+            for (var i = 0; i < cmd.TextWidths.Count; i++) cmd.TextWidths[i] = (cmd.TextWidths[i].item, cmd.TextWidths[i].before, cmd.TextWidths[i].item.TextWidth);
+        }
+        else
+        {
+            _setCmd = new Command();
+            _setCmd.Widths.AddRange(widths);
+            _setCmd.TextWidths.AddRange(labels);
+            var editing = _lastStamp;
+            _keepSel = true;   // 선택은 유지
+            try { Doc.Push(_setCmd, notify: false); }
+            finally { _keepSel = false; }
+            _lastStamp = editing;   // (기록이 바뀌면 편집 상태가 풀리므로 되살린다)
+        }
+        _setTick = now;
+        _cacheValid = false;
+        RequestFull();
+        return onlyText;
+    }
+
     private Command? _selScaleCmd;
     private long _selScaleTick;
 
@@ -1665,38 +1882,45 @@ public sealed class CanvasView : FrameworkElement
     private bool TryScaleSelection(int delta)
     {
         if (Tool != ToolKind.Select || _sel.Count == 0 || _floating != null || _selMoving || _text != null) return false;
-        var targets = _sel.Where(i => (i.Kind is ToolKind.Text or ToolKind.Pen or ToolKind.Highlighter or ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Stamp
-            // 블러는 혼자 선택했을 때만 (여럿을 함께 조절하다 가린 것이 약해지는 실수를 막는다)
-            || (i.Kind == ToolKind.Blur && i.Cover == CoverMode.Plain && _sel.Count == 1)) && Doc.Items.Contains(i)).ToList();
+        var targets = ScalableSelection();
         if (targets.Count == 0) return false;
 
         var changes = new List<(Item item, float before, float after)>();
+        var labels = new List<(Item item, float before, float after)>();   // 바탕색 대상일 때의 도형: 글자 크기만
         foreach (var it in targets)
         {
-            var step = it.Width >= 20 ? 3 : it.Width >= 8 ? 2 : 1;
-            var after = Math.Clamp(it.Width + (delta > 0 ? step : -step), 1, 200);
+            if (ScalesLabel(it))
+            {
+                var size = StepFrom(it.LabelWidth, delta);
+                if (size != it.LabelWidth) labels.Add((it, it.TextWidth, size));
+                continue;
+            }
+            var after = StepFrom(it.Width, delta);
             if (after != it.Width) changes.Add((it, it.Width, after));
         }
-        if (changes.Count == 0) return true;
-        foreach (var (it, _, after) in changes) { it.Width = after; it.Invalidate(); }
+        if (changes.Count == 0 && labels.Count == 0) return true;
+        foreach (var (it, _, after) in changes) { if (it.Text.Length > 0) it.KeepLabelSize(); it.Width = after; it.Invalidate(); }
+        foreach (var (it, _, after) in labels) { it.TextWidth = after; it.Invalidate(); }
 
         var now = Environment.TickCount64;
         if (_selScaleCmd is { } cmd && Doc.LastIfAtEnd == cmd && now - _selScaleTick < 1000
-            && changes.All(c => cmd.Widths.Any(w => w.item == c.item)))
+            && changes.All(c => cmd.Widths.Any(w => w.item == c.item)) && labels.All(c => cmd.TextWidths.Any(w => w.item == c.item)))
         {
             for (var i = 0; i < cmd.Widths.Count; i++) cmd.Widths[i] = (cmd.Widths[i].item, cmd.Widths[i].before, cmd.Widths[i].item.Width);
+            for (var i = 0; i < cmd.TextWidths.Count; i++) cmd.TextWidths[i] = (cmd.TextWidths[i].item, cmd.TextWidths[i].before, cmd.TextWidths[i].item.TextWidth);
         }
         else
         {
             _selScaleCmd = new Command();
             _selScaleCmd.Widths.AddRange(changes);
+            _selScaleCmd.TextWidths.AddRange(labels);
             _keepSel = true;   // 선택은 유지
             try { Doc.Push(_selScaleCmd, notify: false); }
             finally { _keepSel = false; }
         }
         _selScaleTick = now;
 
-        WidthWheel?.Invoke(changes[^1].after);   // 패널의 굵기도 같은 값으로 (편집 상태의 도형과 같다)
+        if (changes.Count > 0) WidthWheel?.Invoke(changes[^1].after);   // 패널의 굵기도 같은 값으로 (편집 상태의 도형과 같다). 글자 크기만 바꾼 것은 다음에 그릴 굵기를 건드리지 않는다
         _cacheValid = false;
         RequestFull();
         return true;
@@ -1795,11 +2019,20 @@ public sealed class CanvasView : FrameworkElement
         return null;
     }
 
-    /// <summary>선택한 글자 하나 위에 마우스가 있으면 입력 대기, 아니면 해제한다. 선택·마우스가 바뀔 때마다 부른다.</summary>
+    /// <summary>글자를 치면 그 안에 쓰게 될 도형: 그린·고친 직후 편집 상태이거나 선택 도구로 하나만 고른 선·화살표·네모·동그라미이고, 커서가 그 편집 상자 안에 있을 때.</summary>
+    private Item? LabelTarget()
+    {
+        var it = _lastStamp ?? (Tool == ToolKind.Select && _sel.Count == 1 ? _sel[0] : null);
+        return it != null && Item.CanLabel(it.Kind) && it.Pts.Count >= 2 && Doc.Items.Contains(it) && CursorWorld() is { } at && InEditBox(it, at) ? it : null;
+    }
+
+    /// <summary>선택한 글자 하나 위에 마우스가 있거나, 글자를 쓸 도형이 있으면 입력 대기, 아니면 해제한다. 선택·마우스가 바뀔 때마다 부른다.</summary>
     public void UpdateArm()
     {
         Item? want = null;
-        if (Tool == ToolKind.Select && _text == null && _marquee == null && !_selMoving && !_panning && _floating == null
+        var idle = _text == null && _marquee == null && !_selMoving && !_panning && _floating == null && !_rotating && _current == null;
+        if (idle && LabelTarget() is { } shape) want = shape;
+        else if (idle && Tool == ToolKind.Select
             && _sel.Count == 1 && _sel[0] is { Kind: ToolKind.Text, Angle: 0 } it && Doc.Items.Contains(it) && _hasMouse && IsMouseOver)
         {
             var box = it.Bounds();   // 잘린 글자는 보이는 부분 위에서
@@ -1820,7 +2053,8 @@ public sealed class CanvasView : FrameworkElement
         _sel.Clear();
         _lastStamp = null;
         _reEdit = (index, new TextState(item.Text, item.Width, item.Color, item.Pts[0], item.Mask));
-        item.Mask = null;   // 잘린 글자를 다시 쓰면 전체 글자가 돌아온다
+        if (Item.CanLabel(item.Kind)) { _labelPts = item.Pts.ToArray(); _labelBg = item.Bg; _labelSize = item.TextWidth; }
+        else item.Mask = null;   // 잘린 글자를 다시 쓰면 전체 글자가 돌아온다
         Doc.Items.RemoveAt(index);
         _text = item;
         _textBase = item.Text;
@@ -1837,10 +2071,17 @@ public sealed class CanvasView : FrameworkElement
     /// </summary>
     internal bool BeginArmedEdit()
     {
-        if (_armed is not { } armed || _text != null || Tool != ToolKind.Select || _sel.Count != 1 || _sel[0] != armed) return false;
+        if (_armed is not { } armed || _text != null || !IsArmTarget(armed) || armed.Text.Length == 0) return false;
         BeginReEdit(armed);
         return _text != null;
     }
+
+    /// <summary>채워 둔 입력 대기가 지금도 유효한가.</summary>
+    private bool IsArmTarget(Item armed) => Item.CanLabel(armed.Kind) ? LabelTarget() == armed : Tool == ToolKind.Select && _sel.Count == 1 && _sel[0] == armed;
+
+    private SKPoint[] _labelPts = [];   // 도형에 글자를 쓰기 시작할 때의 점과 바탕색 (쓰는 중에 옮기거나 바꾼 것을 기록하려고)
+    private uint _labelBg;
+    private float _labelSize;
 
     /// <summary>다시 편집 중이면 확정한다 (새로 쓰는 글자는 건드리지 않는다).</summary>
     public void CommitReEdit()
@@ -1933,6 +2174,41 @@ public sealed class CanvasView : FrameworkElement
         RemoveItems(targets);
         return targets.Count;
     }
+
+    /// <summary>
+    /// 고른(편집 상태인) 물체들을 그 층의 맨 위에 다시 그린다. 여럿이면 원래 그려진 순서를 지킨다. 선택은 그대로 남는다.
+    /// 대상이 없으면 null, 이미 맨 위여서 바뀔 것이 없으면 0, 그 밖에는 옮긴 개수.
+    /// </summary>
+    public int? RedrawOnTop()
+    {
+        if (_floating != null || _selMoving || ClipTargets() is not { } targets) return null;
+        var moving = new HashSet<Item>(targets);
+        var covered = new HashSet<Layer?>();   // 뒤에서부터 보며, 고르지 않은 물체가 위에 있는 층
+        var changes = false;
+        for (var i = Doc.Items.Count - 1; i >= 0 && !changes; i--)
+        {
+            var item = Doc.Items[i];
+            if (!moving.Contains(item)) covered.Add(item.Layer);
+            else changes = covered.Contains(item.Layer);
+        }
+        if (!changes) return 0;
+        // 기록은 '지웠다가 다시 더한 것' 으로 남긴다: 이전은 원래 자리로 끼워 넣고, 다음은 맨 뒤에 더한다.
+        var cmd = new Command();
+        for (var i = 0; i < Doc.Items.Count; i++)
+            if (moving.Contains(Doc.Items[i])) { cmd.Removed.Add((Doc.Items[i], i)); cmd.Added.Add(Doc.Items[i]); }
+        Doc.Items.RemoveAll(moving.Contains);
+        Doc.Items.AddRange(cmd.Added);
+        var edit = _lastStamp;
+        _keepSel = true;   // 다시 그려도 선택(점선 상자)은 그대로 둔다
+        try { Doc.Push(cmd); }
+        finally { _keepSel = false; }
+        _lastStamp = edit;
+        RequestFull();
+        return cmd.Added.Count;
+    }
+
+    /// <summary>다시 그릴 대상(고른 것 또는 편집 상태인 물체)이 있는지.</summary>
+    public bool CanRedraw => _sel.Count > 0 || (_lastStamp is { } edit && Doc.Items.Contains(edit));
 
     private void RemoveItems(List<Item> targets)
     {
@@ -2131,6 +2407,7 @@ public sealed class CanvasView : FrameworkElement
             item.Layer = layer;
             for (var i = 0; i < item.Pts.Count; i++) item.Pts[i] = new SKPoint(item.Pts[i].X + dx, item.Pts[i].Y + dy);
             item.Invalidate();
+            if (LiveChalk && item.Kind == ToolKind.Blur && item.Angle != 0) item.Cover = CoverMode.Solid;   // 실시간 블러는 돌릴 수 없다: 덜 가려지지 않게 단색으로
             Cover.Capture(Doc, item);   // 칠판의 블러는 놓는 순간의 화면으로
             Doc.Items.Add(item);
             cmd.Added.Add(item);
@@ -2243,13 +2520,19 @@ public sealed class CanvasView : FrameworkElement
         return new List<Item>();
     }
 
+    /// <summary>칠판의 실시간 블러(저강도·고강도)를 쓰는 중: 블러 창은 돌릴 수 없어 흐림 가리개의 회전을 막는다.</summary>
+    private bool LiveChalk => Doc.Chalkboard && LiveBlur.Mode != 0;
+
+    /// <summary>상태 줄에 알릴 말.</summary>
+    public event Action<string>? Notice;
+
     /// <summary>회전 손잡이의 자리와 축. 돌릴 수 있는 물체만 있을 때만 있다.</summary>
     private (SKPoint Pos, SKPoint Pivot)? RotateHandle()
     {
         if (_text != null || _floating != null || _selMoving || _marquee != null || _gridDrag != null) return null;
         var targets = _rotating ? _rotItems : RotTargets();
         if (targets.Count == 0) return null;
-        foreach (var it in targets) if (!it.CanRotate) return null;   // 목록에 있는지는 RotTargets 가 보장한다 (선택은 기록이 바뀌면 풀린다)
+        foreach (var it in targets) if (!it.CanRotate || LiveChalk && it.Kind == ToolKind.Blur && it.Cover == CoverMode.Plain) return null;   // 목록에 있는지는 RotTargets 가 보장한다 (선택은 기록이 바뀌면 풀린다)
         if (targets.Count == 1 && targets[0].UsesAngle)
         {
             var it = targets[0]; var c = it.RotCenter(); var ub = it.UprightBounds();
@@ -2309,7 +2592,7 @@ public sealed class CanvasView : FrameworkElement
             else
             {
                 for (var j = 0; j < from.Length; j++) it.Pts[j] = Item.RotatePoint(from[j], _rotPivot, d);
-                if (it.Kind == ToolKind.Stamp) it.Angle = (_rotAngles[i] + d) % 360f;   // 마커 안의 글자도 함께
+                if (it.Kind is ToolKind.Stamp or ToolKind.Line or ToolKind.Arrow) it.Angle = (_rotAngles[i] + d) % 360f;   // 마커·선·화살표 안의 글자도 함께
             }
             it.Invalidate();
         }
@@ -2385,15 +2668,191 @@ public sealed class CanvasView : FrameworkElement
         if (EditingGrid != null) { RestyleGrid(color: (uint)c); return; }
         if (_floating != null) return;   // 옮기는 중에는 바꾸지 않는다
 
-        var stamp = _lastStamp;
-        IEnumerable<Item> targets = stamp != null ? new[] { stamp } : _sel;
         var cmd = new Command();
-        foreach (var it in targets)
+        foreach (var it in RecolorTargets())
             if (it.Kind != ToolKind.Image && (it.Kind != ToolKind.Blur || it.Cover == CoverMode.Solid) && it.Color != c && Doc.Items.Contains(it))
                 cmd.Colors.Add((it, it.Color, c));
         if (cmd.Colors.Count == 0) return;
 
         foreach (var (it, _, _) in cmd.Colors) it.Color = c;
+        PushRecolor(cmd);
+    }
+
+    /// <summary>
+    /// 바탕색(0 = 자동)을 골랐을 때: 편집 상태이거나 선택한 물체 가운데 안쪽 색이 있는 것(채운 네모·동그라미, 마커)의 안쪽 색을 바꾼다.
+    /// 채우지 않은 도형은 그대로 둔다. 실행 취소 한 단계가 된다.
+    /// </summary>
+    public void RefillEditing(uint bg)
+    {
+        if (_text is { Filled: true } typing && Item.CanLabel(typing.Kind)) { typing.Bg = bg; RequestFull(); return; }   // 확정할 때 함께 기록
+        if (_text != null || EditingGrid != null || _floating != null) return;
+
+        var cmd = new Command();
+        foreach (var it in RecolorTargets())
+            if ((it.Kind == ToolKind.Stamp || (it.Filled && it.Kind is ToolKind.Rect or ToolKind.Ellipse)) && it.Bg != bg && Doc.Items.Contains(it))
+                cmd.Fills.Add((it, it.Bg, bg));
+        if (cmd.Fills.Count == 0) return;
+
+        foreach (var (it, _, _) in cmd.Fills) it.Bg = bg;
+        PushRecolor(cmd);
+    }
+
+    /// <summary>
+    /// 옵션 상자에서 네모·화살표 모양을 골랐을 때: 같은 종류의 도형 중 선택 도구로 고른 것들, 편집 상태(점선 상자)이거나 글자를 쓰고 있는 것을
+    /// 그 모양으로 바꾼다. 실행 취소 한 단계가 된다.
+    /// </summary>
+    public void ReshapeEditing(ToolKind kind, int variant)
+    {
+        if (OptionTargets(k => k == kind) is not { } targets) return;
+        var cmd = new Command();
+        foreach (var it in targets)
+            if (it.Kind == kind && it.Variant != variant && Doc.Items.Contains(it)) cmd.Variants.Add((it, it.Variant, variant));
+        if (cmd.Variants.Count == 0) return;
+        foreach (var (it, _, _) in cmd.Variants) { it.Variant = variant; it.Invalidate(); }
+        PushRecolor(cmd);
+    }
+
+    /// <summary>옵션 상자에서 안쪽색(투명·바탕색)을 골랐을 때: 대상은 모양 바꾸기와 같고, 네모·동그라미만 바뀐다.</summary>
+    public void FillEditing(bool filled)
+    {
+        if (OptionTargets(k => k is ToolKind.Rect or ToolKind.Ellipse) is not { } targets) return;
+        var cmd = new Command();
+        foreach (var it in targets)
+            if (it.Kind is ToolKind.Rect or ToolKind.Ellipse && it.Filled != filled && Doc.Items.Contains(it)) cmd.Fillings.Add((it, it.Filled, filled));
+        if (cmd.Fillings.Count == 0) return;
+        foreach (var (it, _, _) in cmd.Fillings) { it.Filled = filled; it.Invalidate(); }
+        PushRecolor(cmd);
+    }
+
+    /// <summary>옵션 상자에서 가리기 방식(흐림·단색)을 골랐을 때. 대상은 모양 바꾸기와 같다.</summary>
+    public void CoverEditing(bool solid)
+    {
+        if (OptionTargets(k => k == ToolKind.Blur) is not { } targets) return;
+        var mode = solid ? CoverMode.Solid : CoverMode.Plain;
+        var cmd = new Command();
+        var turned = false;
+        foreach (var it in targets)
+        {
+            if (it.Kind != ToolKind.Blur || it.Cover == mode || !Doc.Items.Contains(it)) continue;
+            if (!solid && LiveChalk && it.Angle != 0) { turned = true; continue; }
+            cmd.Covers.Add((it, it.Cover, mode));
+        }
+        if (turned) Notice?.Invoke(L.T("실시간 블러는 돌릴 수 없어, 돌린 단색 상자는 블러로 바꾸지 않았습니다."));
+        if (cmd.Covers.Count == 0) return;
+        foreach (var (it, _, _) in cmd.Covers) { it.Cover = mode; it.Invalidate(); if (!solid && it.Snapshot == null) Cover.Capture(Doc, it); }   // 칠판: 범위를 정할 때 찍어 둔 화면이 있으면 그대로 쓴다
+        PushRecolor(cmd);
+    }
+
+    /// <summary>옵션 상자의 `블러`로 바꿀 수 있는 것이 하나도 없다: 대상의 단색 상자가 모두 실시간 블러 칠판의 돌린 것.</summary>
+    public bool BlurBlocked
+    {
+        get
+        {
+            if (!LiveChalk) return false;
+            IEnumerable<Item> targets = Tool == ToolKind.Select ? _sel : _lastStamp is { } one ? new[] { one } : Array.Empty<Item>();
+            var turned = false;
+            foreach (var it in targets)
+            {
+                if (it.Kind != ToolKind.Blur || it.Cover != CoverMode.Solid) continue;
+                if (it.Angle == 0) return false;
+                turned = true;
+            }
+            return turned;
+        }
+    }
+
+    /// <summary>선택 도구로 고른 블러의 방식: 없으면 -1, 흐림 0, 단색 1, 섞였으면 2.</summary>
+    public int SelectedCover()
+    {
+        var found = -1;
+        if (Tool != ToolKind.Select) return found;
+        foreach (var it in _sel)
+        {
+            if (it.Kind != ToolKind.Blur) continue;
+            var v = it.Cover == CoverMode.Solid ? 1 : 0;
+            if (found >= 0 && found != v) return 2;
+            found = v;
+        }
+        return found;
+    }
+
+    /// <summary>옵션 상자의 선택이 바꿀 물체들. 지금 바꿀 수 없으면 null.</summary>
+    private IEnumerable<Item>? OptionTargets(Func<ToolKind, bool> applies)
+    {
+        var typed = _text is { } t && applies(t.Kind) ? t : null;
+        if (typed != null) CommitText();   // 쓰던 글자를 먼저 확정해 옵션 변경이 따로 기록되게
+        if (_text != null || _floating != null || _selMoving) return null;
+        return Tool == ToolKind.Select ? _sel : (typed ?? _lastStamp) is { } one ? new[] { one } : Array.Empty<Item>();
+    }
+
+    /// <summary>선택 도구로 고른 네모·동그라미의 안쪽색: 없으면 -1, 투명 0, 바탕색 1, 섞였으면 2.</summary>
+    public int SelectedFill()
+    {
+        var found = -1;
+        if (Tool != ToolKind.Select) return found;
+        foreach (var it in _sel)
+        {
+            if (it.Kind is not (ToolKind.Rect or ToolKind.Ellipse)) continue;
+            var v = it.Filled ? 1 : 0;
+            if (found >= 0 && found != v) return 2;
+            found = v;
+        }
+        return found;
+    }
+
+    /// <summary>선택 도구로 고른 것 중 그 종류의 모양: 없으면 -1, 서로 다르면 2.</summary>
+    public int SelectedVariant(ToolKind kind)
+    {
+        var found = -1;
+        if (Tool != ToolKind.Select) return found;
+        foreach (var it in _sel)
+        {
+            if (it.Kind != kind) continue;
+            if (found >= 0 && found != it.Variant) return 2;
+            found = it.Variant;
+        }
+        return found;
+    }
+
+    private IEnumerable<Item> RecolorTargets() => _lastStamp != null ? new[] { _lastStamp } : _sel;
+
+    /// <summary>편집 중인 마커 하나: 그린 직후(점선 상자)의 것, 또는 선택 도구로 그것만 고른 것. 없으면 null.</summary>
+    public Item? EditedStamp
+        => _lastStamp is { } edit ? (edit.Kind == ToolKind.Stamp && (edit == _floating || Doc.Items.Contains(edit)) ? edit : null)
+            : Tool == ToolKind.Select && _sel is [{ Kind: ToolKind.Stamp } one] ? one : null;
+
+    /// <summary>마커 도구로 방금 그린 마커인지 (값을 바꾸면 다음에 찍을 값도 따라간다).</summary>
+    public bool IsJustStamped(Item item) => Tool == ToolKind.Stamp && item == _lastStamp;
+
+    private Command? _stampCmd;
+    private long _stampTick;
+
+    /// <summary>마커의 번호·문양을 바꾼다. 같은 마커를 연달아 바꾸면(1초 이내) 실행 취소 한 단계로 묶는다.</summary>
+    public void SetStampOf(Item item, int value)
+    {
+        if (_floating != null || _selMoving || item.Stamp == value || !Doc.Items.Contains(item)) return;
+        var before = item.Stamp;
+        item.Stamp = value;
+        item.Invalidate();
+        var now = Environment.TickCount64;
+        if (_stampCmd is { } cmd && Doc.LastIfAtEnd == cmd && cmd.Stamps[0].item == item && now - _stampTick < 1000)
+        {
+            cmd.Stamps[0] = (item, cmd.Stamps[0].before, value);
+            _cacheValid = false;
+            RequestFull();
+        }
+        else
+        {
+            _stampCmd = new Command();
+            _stampCmd.Stamps.Add((item, before, value));
+            PushRecolor(_stampCmd);
+        }
+        _stampTick = now;
+    }
+
+    private void PushRecolor(Command cmd)
+    {
+        var stamp = _lastStamp;
         _keepSel = true;                 // 선택은 유지
         Doc.Push(cmd, notify: false);
         _keepSel = false;
@@ -2538,6 +2997,21 @@ public sealed class CanvasView : FrameworkElement
         // 편집 상태(점선 상자)인 도형이나 선택 도구로 고른 것이 있으면, 커서가 어디에 있든 그것의 굵기가 바뀐다.
         if (TryScaleEditing(up ? 1 : -1) || TryScaleSelection(up ? 1 : -1)) return;
 
+        // 도형에 글자를 쓰는 중: 커서가 어디에 있든 그 도형이 대상. 현재색이면 외곽선 굵기, 바탕색이면 글자 크기.
+        if (_text != null && Item.CanLabel(_text.Kind))
+        {
+            if (BgTarget) _text.TextWidth = StepFrom(_text.LabelWidth, up ? 1 : -1);
+            else
+            {
+                _text.KeepLabelSize();
+                _text.Width = StepFrom(_text.Width, up ? 1 : -1);
+                WidthWheel?.Invoke(_text.Width);
+            }
+            _text.Invalidate();
+            RequestFull();
+            return;
+        }
+
         var step = StrokeWidth >= 20 ? 3 : StrokeWidth >= 8 ? 2 : 1;
         var w = Math.Clamp(StrokeWidth + (up ? step : -step), 1, 200);
         // 글자 편집 중 커서가 점선 상자 안에 있을 때만 편집 중인 글자의 크기가 바뀐다 (글자 크기는 굵기에 비례).
@@ -2615,7 +3089,6 @@ public sealed class CanvasView : FrameworkElement
         _comp = "";
         _caretOn = true;
         _caretTimer.Start();
-        if (EditOptions.TextCursorFollow && _hasMouse && IsMouseOver) MoveCursorBelowText();   // 글자를 가리지 않게 커서를 글자 왼쪽 아래로
     }
 
     /// <summary>붙여넣은 그림을 지금 보이는 화면의 한가운데에 놓고 이동 편집 상태(점선 상자)로 둔다.</summary>
@@ -2658,7 +3131,8 @@ public sealed class CanvasView : FrameworkElement
             var index = Math.Min(re.Index, Doc.Items.Count);
             Doc.Items.Insert(index, t);
             _cacheValid = false;
-            if (t.Text.Trim().Length == 0)
+            if (Item.CanLabel(t.Kind)) CommitLabel(t, re.Before);
+            else if (t.Text.Trim().Length == 0)
             {
                 // 다 지우면 글자를 삭제한다. 이전(Ctrl+Z)으로는 원래 글자가 돌아온다.
                 Document.Apply(t, re.Before);
@@ -2682,14 +3156,31 @@ public sealed class CanvasView : FrameworkElement
         RequestFull();
     }
 
+    /// <summary>도형에 쓴 글자를 기록한다. 글자를 다 지워도 도형은 남는다.</summary>
+    private void CommitLabel(Item t, TextState before)
+    {
+        if (t.Text.Trim().Length == 0) t.Text = "";
+        t.Invalidate();
+        var cmd = new Command();
+        var after = new TextState(t.Text, t.Width, t.Color, t.Pts[0], t.Mask);
+        if (after with { Pos = before.Pos } != before) cmd.TextEdit = (t, before, after);
+        var pts = t.Pts.ToArray();
+        if (!pts.SequenceEqual(_labelPts)) cmd.Edits.Add((t, _labelPts, pts));
+        if (t.Bg != _labelBg) cmd.Fills.Add((t, _labelBg, t.Bg));
+        if (t.TextWidth != _labelSize) cmd.TextWidths.Add((t, _labelSize, t.TextWidth));
+        if (cmd.TextEdit != null || cmd.Edits.Count > 0 || cmd.Fills.Count > 0 || cmd.TextWidths.Count > 0) Doc.Push(cmd);
+    }
+
     /// <summary>화면 밖 입력칸의 내용이 바뀔 때 (조합 중인 한글 포함). 첫 글자가 들어오면 마우스 위치에서 글자 입력이 시작된다.</summary>
     public void UpdateLiveText(string text, int caret = -1, int selStart = 0, int selLen = 0)
     {
         if (_armed is { } armed && _text == null)
         {
             if (NormNl(text) == NormNl(armed.Text)) return;   // 입력칸을 채운 것뿐
-            if (_sel.Count == 1 && _sel[0] == armed) BeginReEdit(armed);
+            if (IsArmTarget(armed)) BeginReEdit(armed);
         }
+        // 입력 대기를 거치지 않고 글자가 들어와도 도형이 대상이면 그 도형에 쓴다 (원래 글자 뒤에 잇는다)
+        if (_text == null && text.Length > 0 && _current == null && _floating == null && !_rotating && LabelTarget() is { Text.Length: 0 } shape) BeginReEdit(shape);
         SetCaretPrefix(text, caret, selStart, selLen);
         if (_text == null)
         {

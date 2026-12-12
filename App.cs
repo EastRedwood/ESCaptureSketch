@@ -85,8 +85,7 @@ public sealed class App : System.Windows.Application
         Item.SetFont(_settings.TextFont);
         Item.TextAdjust = _settings.TextSizeAdjust;
         EditOptions.ShapeEdit = _settings.ShapeEdit;
-        EditOptions.TextCursorFollow = _settings.TextCursorFollow;
-        EditOptions.LaserStyle = _settings.LaserStyle;
+        EditOptions.TextCursorFade = _settings.TextCursorFade;
         GridOptions.Apply(_settings);
         if (!e.Args.Any(a => a.StartsWith("--dump") || a == "--overlaytest")) AutoStart.RefreshPath();
         ThemeService.SetWhiteboardMode(_settings.Whiteboard, _settings.WhiteboardColor, _settings.WhiteboardDotPattern, _settings.WhiteboardForPaste);
@@ -292,7 +291,7 @@ public sealed class App : System.Windows.Application
     }
 
     internal EditorWindow CreateQuickBoard(System.Drawing.Rectangle screen, SKImage? backdrop)
-        => new(new Document { Chalkboard = true, Backdrop = backdrop }, _settings, L.T("ESCaptureSketch — 고속 편집"), screen) { StartMenuHidden = true };
+        => new(new Document { Chalkboard = true, Backdrop = backdrop }.StartOnNewLayer(), _settings, L.T("ESCaptureSketch — 고속 편집"), screen) { StartMenuHidden = true };
 
     internal EditorWindow CreateQuickCapture(System.Drawing.Rectangle screen, SKImage image)
         => new(Document.WithImage(image), _settings, L.T("ESCaptureSketch — 고속 편집"), quickScreen: screen) { StartMenuHidden = true };
@@ -582,9 +581,7 @@ public sealed class App : System.Windows.Application
     {
         var image = ImageFromClipboard();
         if (image == null) return null;
-        var doc = Document.WithImage(image);
-        doc.FromClipboard = true;
-        return doc;
+        return Document.WithPastedImage(image);
     }
 
     /// <summary>잘라내기가 넣는 투명 포함 PNG 의 클립보드 형식 이름. 다른 프로그램이 클립보드를 바꾸면 함께 사라진다.</summary>
@@ -654,11 +651,11 @@ public sealed class App : System.Windows.Application
         w.Activate();
     }
 
-    private void OpenWhiteboard() => OpenEditor(new Document { Whiteboard = true }, L.T("ESCaptureSketch — 화이트보드"));
+    private void OpenWhiteboard() => OpenEditor(new Document { Whiteboard = true }.StartOnNewLayer(), L.T("ESCaptureSketch — 화이트보드"));
 
     private void OpenChalkboard(System.Drawing.Rectangle screen, SKImage? backdrop)
     {
-        var doc = new Document { Chalkboard = true, Backdrop = backdrop };
+        var doc = new Document { Chalkboard = true, Backdrop = backdrop }.StartOnNewLayer();
         var w = new EditorWindow(doc, _settings, L.T("ESCaptureSketch — 칠판"), screen);
         w.Show();
         w.Activate();

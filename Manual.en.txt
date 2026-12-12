@@ -93,6 +93,8 @@ Saves the monitor under the cursor straight to a file. The clipboard and the edi
 
 ◆ Paste into the editor (Ctrl+Shift+V)
 Opens the editor and pastes the image on the clipboard. Switching "Open editor after capture" on and off is a nuisance, so you usually capture and then press Ctrl+Shift+V.
+- The pasted picture goes on "Layer 0 (capture)" and drawing starts on layer 1. To move or resize the picture, pick layer 0 in the layer list and use the Select tool.
+- The eraser and selection act only on the chosen layer, so drawing and erasing on layer 1 never removes the picture.
 
 
 3. Top menu
@@ -143,10 +145,18 @@ Just type anywhere on the canvas and the text appears at the cursor. Drawing a l
   - Set the offset in settings to match your favorite size.
 - Emoji work too. Combined emoji (such as families) show as separate pictures, and skin tones show in the default color.
 - Shift+Enter makes a new line.
-- When you start typing, the mouse pointer moves to just below the left of the text so the cross pointer does not cover it (the text still starts where you clicked). If deleting text leaves the pointer outside the edit box, it moves to the same spot. Turn this off with "Keep the pointer clear of text while typing" in Settings.
+- While editing text, the pointer is shown faded inside the text box so it does not hide the text. Turn this off with "Faded pointer inside the text box" in Settings.
+- If deleting text leaves the pointer outside the edit box, it moves to just below the left of the text. Turn this off with "Keep the pointer clear of text while typing" in Settings.
 - Text is finished with Enter, with right-click, or when you start new text outside the blue edit box.
 - Text on the clipboard can be pasted with Ctrl+V too.
 - Bold, strikethrough and underline are left out to keep things simple. Draw a line instead.
+- Shapes work as text boxes. Right after drawing or adjusting a line, arrow, rectangle or ellipse (dashed box), or after picking the select tool, type while the conditions below are met and the shape is used as a text box.
+  1. The editing state is active.
+  2. The shape you are typing into is the only one selected.
+  3. The mouse pointer is inside the dashed box.
+  - Enter finishes, Shift+Enter makes a new line. To change the text, select the shape again and keep typing. Deleting all the text keeps the shape.
+  - The text moves and rotates with the shape. It uses the shape's line color, and its size at first follows the line width. On lines and arrows the text turns as far as you turn it with the rotation handle; dragging an end point to change direction leaves the text angle as it is.
+  - The outline width and the text size are changed separately. With a shape selected, Shift+wheel (or the width shortcuts) changes the outline width while **Current color** is the target, and the text size while **Fill color** is the target.
 
 ◆ Erasing (right drag)
 Removes what you point at quickly. This is not a graphics tool, so it deletes whole objects only, not parts. Use the eraser or undo, whichever suits you.
@@ -167,7 +177,7 @@ Moves several texts and shapes at once.
 - A small circle (rotation handle) appears above the dashed box of the selection. Drag it to rotate text, shapes, pictures and lines around the center of the box. Hold Ctrl while dragging to rotate in 15-degree steps.
   - Shapes, lines, markers and pasted pictures also show the same circle on the dashed box that appears right after you draw (paste) them, so you can rotate them immediately. Text shows no circle while you type or right after; pick it with the Select tool to rotate it.
   - A marker's position and tail rotate, and the number or symbol inside rotates by the same amount.
-  - Pen, highlighter, line, arrow, rectangle, ellipse, text, markers, pasted pictures and blur (cover) boxes can be rotated. The circle does not appear if the selection contains something cut by a screen crop (cropping it again after rotating could reveal the part that was cut away). A rotated blur turns only its shape; the screen under it is still blurred as it is. Rotating a live blur on the chalkboard changes it from live to blurring the screen at the moment you rotated it.
+  - Pen, highlighter, line, arrow, rectangle, ellipse, text, markers, pasted pictures and blur (cover) boxes can be rotated. The circle does not appear if the selection contains something cut by a screen crop (cropping it again after rotating could reveal the part that was cut away). A rotated blur turns only its shape; the screen under it is still blurred as it is. While the chalkboard uses Low or High (live) blur, blurs cannot be rotated: the circle does not appear for a selection containing one, the Blur option is disabled for a rotated solid box, and a rotated blur you paste becomes a solid box.
   - A rotated rectangle, ellipse, picture or blur cannot be resized by its corners, and rotated text cannot be edited again. Rotate it back first. Undo (Ctrl+Z) reverts a rotation.
 - You can move the selection to another layer. See Layers for details.
 
@@ -190,18 +200,26 @@ Draws a straight line.
 ◆ Rectangle (Ctrl+4)
 Draws a rectangle over the area you drag.
 - Hold Shift to draw a square centered on where you started. This is handier for framing something.
-- Hold Ctrl while drawing to fill the inside with the fill color. With the fill color on auto it is white (black if the current color is light).
+- Shape: right after picking the tool, press 1 (sharp corners) or 2 (rounded corners), or use the options box.
+- Inside: choose 3 (none) or 4 (fill color) the same way. The number keys stay until you have picked both a shape and an inside (Esc ends them). With the fill color on auto it is white (black if the current color is light).
+- Using the options box right after drawing (dashed box) changes that shape too.
 
 ◆ Ellipse (Ctrl+5)
 Draws an ellipse over the area you drag.
 - Hold Shift to draw a circle centered on where you started.
-- Hold Ctrl while drawing to fill the inside with the fill color.
+- Inside: right after picking the tool, press 1 (none) or 2 (fill color), or use the options box.
 
 ◆ Crop (Ctrl+6)
 Cuts out one part of the image to work on.
 Left drag | Select the area
+Wheel drag inside the area | Move the area
 Wheel click | Confirm and crop
 Right-click | Cancel
+Pick the crop mode in the options box on the right (keys 1 and 2 right after choosing the tool).
+- Box: crops all layers to the size of the box, as described below. This is the default in a new window. Use it to trim away what you do not need, such as keeping only the part of a captured or opened image that needs editing. That is why it is designed to affect every layer.
+- Touched: on the current layer, erases the part outside the box of the objects that touch the box edge. Objects fully inside or outside, and other layers, do not change. Use it to cut something out of one area, for example when you have images or shapes A, B and C and need to trim only part of B while leaving A and C alone.
+
+Box mode:
 - Only the selected area is kept and everything outside it is erased. This applies to every layer except hidden ones.
 - A drawing that crosses the edge keeps only the part inside. A cut drawing moves in its cut shape. Cut shapes have no resize handles.
 - If you start typing into a cut text again, the whole text comes back.
@@ -210,13 +228,15 @@ Right-click | Cancel
 Draws a line that fades away from its start in about a second.
 - Hold Shift for a straight line at any angle, or Ctrl to snap to 15° steps. The straight line stays while the button is held and fades from its start when you let go.
 - Draws attention to a spot for someone watching the same screen, or during a chalkboard briefing.
-- The fixed color and width can be turned off in settings.
+- Color: right after picking the tool, press 1 (fixed: red), 2 (current color) or 3 (rainbow), or use the options box. With rainbow, the color changes as you draw: purple, red, yellow, green, blue.
+- The width always stays the same on screen.
 ※ From Ctrl+7 on, keys are hard to reach with one hand, so Alt shortcuts are used.
 
 ◆ Arrow (Alt+2)
 Draws an arrow.
 - Any angle by default; hold Ctrl to snap to 15° steps.
 - Click and drag the end points to move it.
+- Shape: right after picking the tool, press 1 (one head) or 2 (heads at both ends), or use the options box. Using the options box right after drawing (dashed box) changes that arrow too.
 
 ◆ Fit to screen (Alt+3)
 Returns to the starting view and zooms so the whole image fits. Useful after zooming or panning far away.
@@ -245,14 +265,15 @@ Stamps a marker.
 - Numbers: start at 1 and go up by one with each click. Change the next number in the right panel, or scroll over it.
 - To go back to 1, press the "1" button in the top row of the marker section.
 - The preview above shows the marker currently selected.
+- For a marker you just placed (dashed box), or a single marker picked with the Select tool, change its number or symbol in the Marker section of the right panel. Changing the number of the one you just placed also continues the next number from it.
 
 ◆ Blur (Alt+6)
 Blurs the area you select.
 - The blur strength follows the line width: the thicker, the stronger (Shift+wheel). Select a single blur with the select tool to adjust its strength again; blurs are not changed when several objects are selected. At the thinnest widths large text may still be readable.
 - This applies to the chalkboard only. Settings "Chalkboard live blur" picks the method. "Snapshot" blurs the screen as it was when the blur was placed (fixed; strength follows the line width); "Low blur / High blur" use the Windows background blur and follow changes underneath, but their strength does not follow the line width and drawings behind the blur are blurred too. The default is "High blur". Applies when the chalkboard is opened again.
-- Hold Ctrl to make a solid box instead.
+- Style: right after picking the tool, press 1 (blur) or 2 (solid), or use the options box. Solid covers the area with a box in the current color.
 - Hold Shift to draw from the center.
-※ Blur gives only limited protection. Use the solid box when hiding anything sensitive.
+※ As AI advances, techniques for analyzing and restoring mosaicked or blurred images are also developing quickly. So when you really need to hide something sensitive, use the solid box.
 
 
 4. Presets and system buttons
@@ -262,6 +283,7 @@ Blurs the area you select.
 A kind of favorites. Choosing color, width and tool again every time is tiring, so save them once and recall them with one click.
 
 - Set the color, width and tool you like, then press +. A new preset button appears.
+- The rectangle or arrow shape, the laser color and the marker number are saved too.
 
 Double-click | Rename it. The default name is a number.
 Wheel click | Save the current color, width and tool to this button again.
@@ -280,26 +302,72 @@ Maximize | F11. Hides the panels, also on the chalkboard. In Settings, Display t
 
 5. Right panel
 
-Color | Press Ctrl+D or Ctrl+F, then the number of the color. Custom colors have no shortcut; use presets. In the custom color window, the Alpha slider (0-255) sets the opacity, and right-clicking a saved custom color deletes it after a confirmation.
-Current color | Color of lines, shapes and text, and of a marker's text and outline. Click the box or press Ctrl+R to select it (blue border), then pick from the palette above. You can also pick any color on screen with the eyedropper.
-Fill color | Inside color of markers and filled shapes. Click the box or press Ctrl+R to select it, then pick from the palette above or with the eyedropper. Right-click returns to automatic, which picks black or white, whichever is easier to see. The border blinks while the fill color is selected. It is easy to forget to switch back and then get unexpected results, so the blinking reminds you to return to the current color after choosing the fill color.
-Line width | Shift+scroll wheel. Applies to lines, shape outlines, text size, marker size and more. The reset icon at the right end of the width slider (Shift+wheel click) sets the default width, which you can change in Settings, General.
-Marker | See the marker tool
-Grid style | See the grid tool
+[Color]
+
+- Press Ctrl+D or Ctrl+F, then the number of the color.
+- Custom colors have no shortcut; use presets.
+- In the custom color window, the Alpha slider (0-255) sets the opacity. The Transparent button next to it sets alpha to 0.
+- Right-click a saved custom color to delete it after a confirmation.
+
+◆ Current color
+- The color of lines, shapes and text, and of markers (body and number or symbol).
+- Click the box or press Ctrl+R to select it (blue border), then pick from the palette above.
+- You can also pick any color on screen with the eyedropper.
+
+◆ Fill color
+- The inside color of markers and filled shapes. Choose transparent to cut out a marker's center so the background shows through.
+- Click the fill color box or select it with Ctrl+R, then pick from the palette above, or take any color on screen with the eyedropper.
+- Right-click returns it to automatic, which picks black or white, whichever is easier to see.
+- With a filled shape or marker selected (or right after drawing it, with the dashed box), picking a fill color changes its inside too.
+- If a shape is used as a text box, select the fill color and change the line width to change the text size.
+※ The box border blinks while the fill color is selected. Forgetting to switch back to the current color easily leads to unexpected results, so the blinking tells you to return to the current color after picking.
+
+[Line width]
+
+- Change it with Shift+wheel.
+- Applies to lines, shape outlines, text size, marker size and more.
+- The reset icon at the right end of the width slider (Shift+wheel click) sets the default width, which you can change in Settings, General.
+- When something is being edited or is selected, moving the slider or pressing the reset icon applies to it just like Shift+wheel. With several selected, they all take the same value.
+
+[Options box]
+
+Shows the options of the chosen tool. See each tool.
+- Tools with options (the box stays empty for the others)
+  - Rectangle: shape and inside
+  - Ellipse: inside
+  - Arrow: shape
+  - Blur: blur or solid
+  - Laser: color
+  - Marker: symbol and number
+  - Grid: grid style
+- Defaults: each new editor window starts with a square and transparent rectangle, transparent ellipse, one-way arrow, blur, fixed-color laser, coordinate grid and markers from 1. Save the values you often use to a preset slot.
+- Number keys: right after picking the tool you can also use the number keys shown on the buttons.
+- Changing what you drew
+  - With rectangles, ellipses, arrows or blurs selected by the select tool, you can change those options here.
+  - With a single one selected, or right after drawing it, wheel-click inside the dashed box without moving to show the number keys and change it.
+  - A grid being edited with the select tool works the same way: wheel-click inside its range without moving to show the number keys (1-3).
+
+◆ Redraw (Ctrl+Q)
+Redraws the selected objects (or the one with the dashed box) on top. Use it to bring something that lies underneath above the things drawn over it.
+- Several objects keep their original drawing order.
+- Layers do not change (top within the same layer).
+- Undo (Ctrl+Z) reverts it.
+- You can also use the Redraw button just below the option box (above the Layers title); it is disabled when there is nothing to redraw.
 
 [Layers]
 
 Layers keep drawings apart so that one does not interfere with another.
-- Ctrl+C copies everything visible, leaving out hidden layers. If something is selected or has a dashed box, only that is copied (the Copy button always copies everything).
+- Drawings on higher layers appear above lower ones.
 - Drag ≡ to change the order.
 - Press x on a layer to delete it.
-- Drawings on higher layers appear above lower ones.
 - You can move what you picked with the Select tool by using the select-layer shortcuts. You can also move it by wheel-clicking a layer in the right panel after picking it.
+- Ctrl+C copies everything visible, leaving out hidden layers. If something is selected or has a dashed box, only that is copied (the Copy button always copies everything).
 
-Add layer | Ctrl+'+'  or  Ctrl+J
-Select layer | Ctrl+T, Ctrl+G  or  Alt+], Alt+[
-Move layer up or down | Ctrl+], Ctrl+[
-Hide layer | Ctrl+'-'  or  Ctrl+H
+◆ Layer shortcuts
+- Add: Ctrl+'+'  or  Ctrl+J
+- Select: Ctrl+T, Ctrl+G  or  Alt+], Alt+[
+- Move up or down: Ctrl+], Ctrl+[
+- Hide: Ctrl+'-'  or  Ctrl+H
 
 
 6. Settings
@@ -322,15 +390,10 @@ Choose in Settings, General which color and width a new editor window starts wit
 
 ◆ Toolbar labels
 Show names or shortcuts on the buttons. Once you know the buttons, shortcuts are convenient.
+- With shortcuts shown, whichever of the current and fill colors is not selected shows the switch key (Ctrl+R) in place of its name.
 
 ◆ Whiteboard
 Chooses the background color of the whiteboard from the capture menu: theme, black, white, chalkboard green (#1A3930) or custom. You can also turn on the dot pattern. With "Use for pasted images too" on (off by default), the empty area around a clipboard image uses the same color.
-
-◆ Laser
-Registering a preset every time just for a quick briefing is a nuisance, so a fixed red, fixed width laser is provided.
-- Choose here if you want another color.
-- With the current color and width, saving them as presets is handy.
-- With rainbow, the color changes as you draw: purple, red, yellow, green, blue. Pick a fixed width or the current width.
 
 ◆ Grid
 - Cell size: the size of one cell.
